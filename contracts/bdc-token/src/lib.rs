@@ -126,6 +126,7 @@ impl BdcTokenContract {
 
         write_token(&env, token_id, &token);
         write_owner_count(&env, &to, read_owner_count(&env, &to) + 1);
+        add_owner_token(&env, &to, token_id);
         write_total_supply(&env, read_total_supply(&env) + 1);
         write_polygon_token_count(
             &env,
@@ -139,6 +140,67 @@ impl BdcTokenContract {
         );
 
         token_id
+    }
+
+    pub fn mint_batch(env: Env, to: Address, params: MintParams, qty: u64) -> Vec<u64> {
+        let minter = read_authorized_minter(&env);
+        minter.require_auth();
+
+        let mut minted_ids: Vec<u64> = Vec::new(&env);
+        if qty == 0 {
+            return minted_ids;
+        }
+
+        let mut counter = read_token_id_counter(&env);
+        let mut owner_tokens = read_owner_tokens(&env, &to);
+        let first_id = counter + 1;
+
+        for _ in 0..qty {
+            counter += 1;
+            let metadata = BdcMetadata {
+                token_id: counter,
+                polygon_id: params.polygon_id.clone(),
+                methodology_id: params.methodology_id.clone(),
+                survey_ipfs_cid: params.survey_ipfs_cid.clone(),
+                baseline_bsi: params.baseline_bsi,
+                current_bsi: params.current_bsi,
+                area_ha_contribution: params.area_ha_contribution,
+                biome: params.biome.clone(),
+                vintage_year: params.vintage_year,
+                vintage_quarter: params.vintage_quarter,
+                approval_governance_id: params.approval_governance_id.clone(),
+                metadata_uri: Bytes::new(&env),
+                state: BdcState::Active,
+                retired_at: None,
+                retirement_receipt: None,
+            };
+
+            let token = BdcTokenValue {
+                owner: to.clone(),
+                metadata,
+            };
+
+            write_token(&env, counter, &token);
+            owner_tokens.push_back(counter);
+            minted_ids.push_back(counter);
+        }
+
+        write_token_id_counter(&env, counter);
+        write_owner_count(&env, &to, read_owner_count(&env, &to) + qty);
+        write_owner_tokens(&env, &to, &owner_tokens);
+        write_total_supply(&env, read_total_supply(&env) + qty);
+        write_polygon_token_count(
+            &env,
+            &params.polygon_id,
+            read_polygon_token_count(&env, &params.polygon_id) + qty,
+        );
+
+        env.events().publish(
+            (symbol_short!("bdc"), symbol_short!("mint")),
+            (first_id, params.polygon_id, params.survey_ipfs_cid, qty),
+        );
+
+        minted_ids
     }
 
     pub fn transfer(env: Env, from: Address, to: Address, token_id: u64) {
@@ -161,6 +223,8 @@ impl BdcTokenContract {
 
         write_owner_count(&env, &from, read_owner_count(&env, &from) - 1);
         write_owner_count(&env, &to, read_owner_count(&env, &to) + 1);
+        remove_owner_token(&env, &from, token_id);
+        add_owner_token(&env, &to, token_id);
 
         env.events().publish(
             (symbol_short!("bdc"), symbol_short!("xfer")),
@@ -190,6 +254,7 @@ impl BdcTokenContract {
         write_token(&env, token_id, &token);
 
         write_owner_count(&env, &token.owner, read_owner_count(&env, &token.owner) - 1);
+        remove_owner_token(&env, &token.owner, token_id);
         write_total_supply(&env, read_total_supply(&env) - 1);
 
         env.events().publish(
@@ -229,6 +294,7 @@ impl BdcTokenContract {
         write_token(&env, token_id, &token);
 
         write_owner_count(&env, &token.owner, read_owner_count(&env, &token.owner) - 1);
+        remove_owner_token(&env, &token.owner, token_id);
         write_total_supply(&env, read_total_supply(&env) - 1);
 
         env.events().publish(
@@ -251,24 +317,16 @@ impl BdcTokenContract {
     }
 
     pub fn tokens_by_owner(env: Env, owner: Address, start: u64, limit: u64) -> Vec<u64> {
-        let counter = read_token_id_counter(&env);
+        let owner_tokens = read_owner_tokens(&env, &owner);
         let mut result: Vec<u64> = Vec::new(&env);
-        let mut skipped: u64 = 0;
+        let total = u64::from(owner_tokens.len());
+        if start >= total || limit == 0 {
+            return result;
+        }
 
-        for token_id in 1..=counter {
-            if !has_token(&env, token_id) {
-                continue;
-            }
-            let token = read_token(&env, token_id).unwrap();
-            if token.owner == owner && token.metadata.state == BdcState::Active {
-                if skipped < start {
-                    skipped += 1;
-                } else if u64::from(result.len()) < limit {
-                    result.push_back(token_id);
-                } else {
-                    break;
-                }
-            }
+        let end = total.min(start.saturating_add(limit));
+        for idx in start..end {
+            result.push_back(owner_tokens.get(idx as u32).unwrap());
         }
 
         result

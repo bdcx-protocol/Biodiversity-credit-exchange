@@ -3,6 +3,7 @@
 #[cfg(test)]
 #[allow(clippy::byte_char_slices)]
 mod test {
+    use ed25519_dalek::{Signer, SigningKey};
     use soroban_sdk::{testutils::Address as _, vec, Address, Bytes, BytesN, Env};
 
     use approval_gov::{ApprovalGovContract, ApprovalGovContractClient, StakeholderRole};
@@ -23,10 +24,16 @@ mod test {
         pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
     }
 
-    fn setup_oracles(env: &Env, mrv_client: &MrvOracleContractClient) -> (BytesN<32>, BytesN<32>) {
-        let o1 = BytesN::from_array(env, &[1u8; 32]);
-        let o2 = BytesN::from_array(env, &[2u8; 32]);
-        let o3 = BytesN::from_array(env, &[3u8; 32]);
+    fn setup_oracles(
+        env: &Env,
+        mrv_client: &MrvOracleContractClient,
+    ) -> (SigningKey, SigningKey) {
+        let k1 = SigningKey::from_bytes(&[1u8; 32]);
+        let k2 = SigningKey::from_bytes(&[2u8; 32]);
+        let k3 = SigningKey::from_bytes(&[3u8; 32]);
+        let o1 = BytesN::from_array(env, &k1.verifying_key().to_bytes());
+        let o2 = BytesN::from_array(env, &k2.verifying_key().to_bytes());
+        let o3 = BytesN::from_array(env, &k3.verifying_key().to_bytes());
         mrv_client.register_oracle(
             &o1,
             &Bytes::from_slice(env, b"ipfs://o1"),
@@ -43,7 +50,7 @@ mod test {
             &OracleType::FieldSurvey,
         );
         mrv_client.set_threshold(&2, &3);
-        (o1, o2)
+        (k1, k2)
     }
 
     fn setup_polygon(env: &Env, mrv_client: &MrvOracleContractClient) -> BytesN<32> {
@@ -82,12 +89,22 @@ mod test {
         mrv_client: &MrvOracleContractClient,
         pid: &BytesN<32>,
         beneficiary: &Address,
-        o1: &BytesN<32>,
-        o2: &BytesN<32>,
+        k1: &SigningKey,
+        k2: &SigningKey,
     ) {
-        let sig1 = BytesN::from_array(env, &[0u8; 64]);
-        let sig2 = BytesN::from_array(env, &[0u8; 64]);
-        let signatures = vec![env, (o1.clone(), sig1), (o2.clone(), sig2)];
+        let ipfs_cid = Bytes::from_slice(env, b"ipfs://survey1");
+        let ts = env.ledger().timestamp();
+        let mut msg_bytes = Bytes::new(env);
+        msg_bytes.append(&Bytes::from_slice(env, &pid.to_array()));
+        msg_bytes.append(&ipfs_cid);
+        msg_bytes.append(&Bytes::from_slice(env, &ts.to_be_bytes()));
+        let survey_hash: BytesN<32> = env.crypto().sha256(&msg_bytes).into();
+
+        let o1 = BytesN::from_array(env, &k1.verifying_key().to_bytes());
+        let o2 = BytesN::from_array(env, &k2.verifying_key().to_bytes());
+        let sig1 = BytesN::from_array(env, &k1.sign(&survey_hash.to_array()).to_bytes());
+        let sig2 = BytesN::from_array(env, &k2.sign(&survey_hash.to_array()).to_bytes());
+        let signatures = vec![env, (o1, sig1), (o2, sig2)];
         let analyses = vec![
             env,
             BytesN::from_array(env, &[0u8; 32]),
@@ -95,8 +112,8 @@ mod test {
         ];
         mrv_client.submit_survey(&SurveyData {
             polygon_id: pid.clone(),
-            ipfs_cid: Bytes::from_slice(env, b"ipfs://survey1"),
-            survey_timestamp: env.ledger().timestamp(),
+            ipfs_cid,
+            survey_timestamp: ts,
             signatures,
             analyses_hashes: analyses,
             baseline_bsi: 50,
@@ -172,6 +189,7 @@ mod test {
 
         // Verify BDC tokens minted: (80-50)*1 = 30 credits
         assert_eq!(bdc_client.total_supply(), 30);
+        assert_eq!(mrv_client.get_polygon(&polygon_id).total_credits_minted, 30);
 
         // Marketplace: deploy and match
         let usdc_id = env.register(MockUsdc, ());
@@ -258,8 +276,10 @@ mod test {
         mrv_client.set_approval_gov(&gov_id);
         // NOTE: deliberately NOT calling bdc_client.authorize_minter(&gov_id)
 
-        let o1 = BytesN::from_array(&env, &[1u8; 32]);
-        let o2 = BytesN::from_array(&env, &[2u8; 32]);
+        let k1 = SigningKey::from_bytes(&[1u8; 32]);
+        let k2 = SigningKey::from_bytes(&[2u8; 32]);
+        let o1 = BytesN::from_array(&env, &k1.verifying_key().to_bytes());
+        let o2 = BytesN::from_array(&env, &k2.verifying_key().to_bytes());
         mrv_client.register_oracle(
             &o1,
             &Bytes::from_slice(&env, b"ipfs://o1"),
@@ -291,29 +311,7 @@ mod test {
         let ecologist = Address::generate(&env);
         gov_client.register_stakeholder(&ecologist, &StakeholderRole::LeadEcologist, &6, &false);
 
-        let sig1 = BytesN::from_array(&env, &[0u8; 64]);
-        let sig2 = BytesN::from_array(&env, &[0u8; 64]);
-        let signatures = vec![&env, (o1.clone(), sig1), (o2.clone(), sig2)];
-        let analyses = vec![
-            &env,
-            BytesN::from_array(&env, &[0u8; 32]),
-            BytesN::from_array(&env, &[0u8; 32]),
-        ];
-        mrv_client.submit_survey(&SurveyData {
-            polygon_id: polygon_id.clone(),
-            ipfs_cid: Bytes::from_slice(&env, b"ipfs://survey1"),
-            survey_timestamp: env.ledger().timestamp(),
-            signatures,
-            analyses_hashes: analyses,
-            baseline_bsi: 50,
-            current_bsi: 80,
-            area_contribution: 1,
-            biome: 0,
-            vintage_year: 2024,
-            vintage_qtr: 1,
-            methodology_id: BytesN::from_array(&env, &[0u8; 8]),
-            beneficiary: project_dev.clone(),
-        });
+        do_survey(&env, &mrv_client, &polygon_id, &project_dev, &k1, &k2);
 
         // Vote triggers mint_credits -> bdc_token.mint() which fails since no minter authorized
         gov_client.vote(&ecologist, &1, &true, &BytesN::from_array(&env, &[0u8; 32]));

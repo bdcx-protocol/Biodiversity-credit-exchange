@@ -290,4 +290,18 @@ mod test {
         assert_eq!(client.total_supply(), 0);
         assert_eq!(client.balance_of(&receiver), 0);
     }
+
+    #[test]
+    fn test_mint_batch() {
+        let (env, client, _admin, _minter, receiver) = setup();
+        let params = sample_params(&env);
+        let ids = client.mint_batch(&receiver, &params, &5);
+
+        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.get(0).unwrap(), 1);
+        assert_eq!(ids.get(4).unwrap(), 5);
+        assert_eq!(client.total_supply(), 5);
+        assert_eq!(client.balance_of(&receiver), 5);
+        assert_eq!(client.tokens_by_owner(&receiver, &0, &10).len(), 5);
+    }
 }

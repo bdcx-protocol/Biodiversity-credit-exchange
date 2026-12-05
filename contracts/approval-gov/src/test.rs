@@ -410,3 +410,37 @@ fn test_reinitialize_rejected() {
     let (admin, client) = setup_test(&env);
     client.initialize(&admin, &3u32, &604800u64);
 }
+
+#[test]
+fn test_proposal_count_and_cancel() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1000);
+    let (admin, client) = setup_test(&env);
+
+    assert_eq!(client.proposal_count(), 0);
+    let beneficiary = Address::generate(&env);
+    let pid = client.propose(&admin, &make_propose_params(&env, &beneficiary));
+    assert_eq!(client.proposal_count(), 1);
+
+    client.cancel_proposal(&admin, &pid);
+    assert_eq!(client.get_proposal(&pid).state, ProposalState::Cancelled);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #6)")]
+fn test_on_approved_double_mint_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1000);
+    let (_admin, client) = setup_test(&env);
+
+    let s1 = Address::generate(&env);
+    client.register_stakeholder(&s1, &StakeholderRole::LeadEcologist, &10, &false);
+    let beneficiary = Address::generate(&env);
+    let pid = client.propose(&s1, &make_propose_params(&env, &beneficiary));
+    client.vote(&s1, &pid, &true, &make_comment(&env));
+
+    // Already minted when approved via vote; calling on_approved again must panic.
+    client.on_approved(&pid);
+}

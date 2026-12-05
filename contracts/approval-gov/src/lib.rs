@@ -1,6 +1,7 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contractimpl, panic_with_error, symbol_short, Address, BytesN, Env, IntoVal, Val, Vec,
+    contract, contractimpl, panic_with_error, symbol_short, Address, BytesN, Env, IntoVal, Symbol,
+    Val, Vec,
 };
 
 mod errors;
@@ -144,6 +145,9 @@ impl ApprovalGovContract {
 
     pub fn propose(env: Env, proposer: Address, params: ProposeParams) -> u64 {
         proposer.require_auth();
+        if has_mrv_oracle(&env) {
+            read_mrv_oracle(&env).require_auth();
+        }
         let counter = read_proposal_counter(&env) + 1;
         write_proposal_counter(&env, counter);
 
@@ -173,6 +177,7 @@ impl ApprovalGovContract {
             vintage_year: params.vintage_year,
             vintage_quarter: params.vintage_quarter,
             approval_governance_id: params.approval_governance_id,
+            minted: false,
         };
 
         write_proposal(&env, counter, &proposal);
@@ -278,18 +283,43 @@ impl ApprovalGovContract {
     }
 
     pub fn on_approved(env: Env, proposal_id: u64) {
-        let proposal = read_proposal(&env, proposal_id).unwrap_or_else(|| {
+        let mut proposal = read_proposal(&env, proposal_id).unwrap_or_else(|| {
             panic_with_error!(&env, ApprovalError::ProposalNotFound);
         });
 
         if proposal.state != ProposalState::Approved {
             panic_with_error!(&env, ApprovalError::ProposalNotVoting);
         }
+        if proposal.minted {
+            panic_with_error!(&env, ApprovalError::ProposalAlreadyClosed);
+        }
 
+        proposal.minted = true;
+        write_proposal(&env, proposal_id, &proposal);
         Self::mint_credits(&env, &proposal);
 
         env.events()
             .publish((symbol_short!("gov"), symbol_short!("appr")), proposal_id);
+    }
+
+    pub fn cancel_proposal(env: Env, caller: Address, proposal_id: u64) {
+        caller.require_auth();
+        let authorized = caller == read_admin(&env)
+            || (has_mrv_oracle(&env) && caller == read_mrv_oracle(&env));
+        if !authorized {
+            panic_with_error!(&env, ApprovalError::Unauthorized);
+        }
+
+        let mut proposal = read_proposal(&env, proposal_id).unwrap_or_else(|| {
+            panic_with_error!(&env, ApprovalError::ProposalNotFound);
+        });
+
+        if proposal.state == ProposalState::Voting {
+            proposal.state = ProposalState::Cancelled;
+            write_proposal(&env, proposal_id, &proposal);
+            env.events()
+                .publish((symbol_short!("gov"), symbol_short!("canc")), proposal_id);
+        }
     }
 
     pub fn close_proposal(env: Env, caller: Address, proposal_id: u64) {
@@ -331,6 +361,10 @@ impl ApprovalGovContract {
             panic_with_error!(&env, ApprovalError::ProposalNotFound);
         })
     }
+
+    pub fn proposal_count(env: Env) -> u64 {
+        read_proposal_counter(&env)
+    }
 }
 
 impl ApprovalGovContract {
@@ -343,45 +377,57 @@ impl ApprovalGovContract {
         let min = read_min_threshold(env);
         if proposal.weighted_total_approve >= min {
             proposal.state = ProposalState::Approved;
-            Self::mint_credits(env, proposal);
+            if !proposal.minted {
+                proposal.minted = true;
+                Self::mint_credits(env, proposal);
+            }
         } else if proposal.weighted_total_reject >= min {
             proposal.state = ProposalState::Rejected;
         }
     }
 
     fn mint_credits(env: &Env, proposal: &Proposal) {
-        if !has_bdc_token(env) {
+        if proposal.credit_qty == 0 || !has_bdc_token(env) {
             return;
         }
 
         let bdc_id = read_bdc_token(env);
+        let mint_params = MintParams {
+            polygon_id: proposal.polygon_id.clone(),
+            methodology_id: proposal.methodology_id.clone(),
+            survey_ipfs_cid: proposal.survey_ipfs_cid.clone(),
+            baseline_bsi: proposal.baseline_bsi,
+            current_bsi: proposal.current_bsi,
+            area_ha_contribution: proposal.area_ha_contribution,
+            biome: match proposal.biome {
+                0 => Biome::TropicalForest,
+                1 => Biome::TemperateForest,
+                2 => Biome::Grassland,
+                3 => Biome::Wetland,
+                4 => Biome::Mangrove,
+                5 => Biome::CoralReef,
+                _ => Biome::Other,
+            },
+            vintage_year: proposal.vintage_year,
+            vintage_quarter: proposal.vintage_quarter,
+            approval_governance_id: proposal.approval_governance_id.clone(),
+        };
 
-        for _ in 0..proposal.credit_qty {
-            let _: Val = env.invoke_contract(
-                &bdc_id,
-                &symbol_short!("mint"),
+        let _: Val = env.invoke_contract(
+            &bdc_id,
+            &Symbol::new(env, "mint_batch"),
+            (proposal.beneficiary.clone(), mint_params, proposal.credit_qty).into_val(env),
+        );
+
+        if has_mrv_oracle(env) {
+            let mrv_id = read_mrv_oracle(env);
+            env.invoke_contract::<()>(
+                &mrv_id,
+                &Symbol::new(env, "record_minted"),
                 (
-                    proposal.beneficiary.clone(),
-                    MintParams {
-                        polygon_id: proposal.polygon_id.clone(),
-                        methodology_id: proposal.methodology_id.clone(),
-                        survey_ipfs_cid: proposal.survey_ipfs_cid.clone(),
-                        baseline_bsi: proposal.baseline_bsi,
-                        current_bsi: proposal.current_bsi,
-                        area_ha_contribution: proposal.area_ha_contribution,
-                        biome: match proposal.biome {
-                            0 => Biome::TropicalForest,
-                            1 => Biome::TemperateForest,
-                            2 => Biome::Grassland,
-                            3 => Biome::Wetland,
-                            4 => Biome::Mangrove,
-                            5 => Biome::CoralReef,
-                            _ => Biome::Other,
-                        },
-                        vintage_year: proposal.vintage_year,
-                        vintage_quarter: proposal.vintage_quarter,
-                        approval_governance_id: proposal.approval_governance_id.clone(),
-                    },
+                    env.current_contract_address(),
+                    proposal.polygon_id.clone(),
+                    proposal.credit_qty,
                 )
                     .into_val(env),
             );

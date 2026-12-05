@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use soroban_sdk::{symbol_short, Address, Bytes, BytesN, Env, IntoVal, Symbol, Val};
+use soroban_sdk::{symbol_short, Address, Bytes, BytesN, Env, IntoVal, Symbol, Val, Vec};
 
 use crate::types::{HabitatPolygon, OracleNode, SurveyRecord};
 
@@ -48,6 +48,14 @@ pub fn bdc_token_key() -> Symbol {
 
 pub fn approval_gov_key() -> Symbol {
     symbol_short!("Gov")
+}
+
+pub fn retirement_key() -> Symbol {
+    symbol_short!("Retr")
+}
+
+pub fn polygon_list_key() -> Symbol {
+    symbol_short!("PLst")
 }
 
 // Admin
@@ -145,6 +153,38 @@ pub fn has_approval_gov(env: &Env) -> bool {
     env.storage().instance().has(&approval_gov_key())
 }
 
+// Retirement Address
+pub fn write_retirement(env: &Env, addr: &Address) {
+    env.storage().instance().set(&retirement_key(), addr);
+    bump_instance(env);
+}
+
+pub fn read_retirement(env: &Env) -> Address {
+    env.storage()
+        .instance()
+        .get(&retirement_key())
+        .expect("mrv-oracle: Retirement not set")
+}
+
+pub fn has_retirement(env: &Env) -> bool {
+    env.storage().instance().has(&retirement_key())
+}
+
+// Polygon list
+pub fn read_polygon_list(env: &Env) -> Vec<BytesN<32>> {
+    env.storage()
+        .instance()
+        .get(&polygon_list_key())
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+pub fn add_polygon_to_list(env: &Env, polygon_id: &BytesN<32>) {
+    let mut list = read_polygon_list(env);
+    list.push_back(polygon_id.clone());
+    env.storage().instance().set(&polygon_list_key(), &list);
+    bump_instance(env);
+}
+
 // Oracle storage keys (prefix 0x10 + pubkey)
 pub fn oracle_key(env: &Env, pubkey: &BytesN<32>) -> Bytes {
     let mut key = Bytes::new(env);
@@ -215,4 +255,23 @@ pub fn read_survey(env: &Env, survey_hash: &BytesN<32>) -> Option<SurveyRecord> 
 pub fn has_survey(env: &Env, survey_hash: &BytesN<32>) -> bool {
     let key = survey_key(env, survey_hash);
     env.storage().persistent().has(&key)
+}
+
+// Survey -> Proposal ID mapping (prefix 0x31 + survey_hash)
+pub fn survey_proposal_key(env: &Env, survey_hash: &BytesN<32>) -> Bytes {
+    let mut key = Bytes::new(env);
+    key.append(&Bytes::from_slice(env, &[0x31]));
+    key.append(&Bytes::from_slice(env, &survey_hash.to_array()));
+    key
+}
+
+pub fn write_survey_proposal(env: &Env, survey_hash: &BytesN<32>, proposal_id: u64) {
+    let key = survey_proposal_key(env, survey_hash);
+    env.storage().persistent().set(&key, &proposal_id);
+    bump_persistent(env, &key);
+}
+
+pub fn read_survey_proposal(env: &Env, survey_hash: &BytesN<32>) -> Option<u64> {
+    let key = survey_proposal_key(env, survey_hash);
+    env.storage().persistent().get(&key)
 }
