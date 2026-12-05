@@ -1,7 +1,7 @@
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 use soroban_sdk::{
-    contract, contractimpl, panic_with_error, symbol_short, Address, Env, IntoVal, Vec,
+    contract, contractimpl, panic_with_error, symbol_short, Address, Env, IntoVal, Symbol, Vec,
 };
 
 mod errors;
@@ -89,9 +89,88 @@ impl MarketplaceContract {
         if qty == 0 {
             panic_with_error!(&env, MarketError::InvalidQuantity);
         }
+        if price <= 0 {
+            panic_with_error!(&env, MarketError::PriceMismatch);
+        }
 
         let order_id = read_order_counter(&env) + 1;
         write_order_counter(&env, order_id);
+
+        let self_addr = env.current_contract_address();
+        match side {
+            OrderSide::Buy => {
+                let usdc_id = read_usdc_token(&env);
+                let escrow_amount = price * i128::from(qty);
+                env.invoke_contract::<()>(
+                    &usdc_id,
+                    &Symbol::new(&env, "transfer"),
+                    (trader.clone(), self_addr, escrow_amount).into_val(&env),
+                );
+            }
+            OrderSide::Sell => {
+                let bdc_id = read_bdc_token(&env);
+                let mut escrowed: Vec<u64> = Vec::new(&env);
+                let mut start: u64 = 0;
+                let page_size: u64 = 50;
+
+                loop {
+                    if u64::from(escrowed.len()) >= qty {
+                        break;
+                    }
+                    let page: Vec<u64> = env.invoke_contract(
+                        &bdc_id,
+                        &Symbol::new(&env, "tokens_by_owner"),
+                        (trader.clone(), start, page_size).into_val(&env),
+                    );
+                    if page.is_empty() {
+                        break;
+                    }
+                    for i in 0..page.len() {
+                        if u64::from(escrowed.len()) >= qty {
+                            break;
+                        }
+                        let token_id = page.get(i).unwrap();
+                        let metadata: crate::types::BdcMetadata = env.invoke_contract(
+                            &bdc_id,
+                            &Symbol::new(&env, "token_metadata"),
+                            (token_id,).into_val(&env),
+                        );
+                        let mut matches = true;
+                        if let Some(b) = biome_filter {
+                            if metadata.biome as u32 != b {
+                                matches = false;
+                            }
+                        }
+                        if let Some(v) = vintage_filter {
+                            if metadata.vintage_year != v {
+                                matches = false;
+                            }
+                        }
+                        if matches {
+                            escrowed.push_back(token_id);
+                        }
+                    }
+                    if u64::from(page.len()) < page_size {
+                        break;
+                    }
+                    start += page_size;
+                }
+
+                if u64::from(escrowed.len()) < qty {
+                    panic_with_error!(&env, MarketError::InsufficientBalance);
+                }
+
+                for i in 0..escrowed.len() {
+                    let token_id = escrowed.get(i).unwrap();
+                    env.invoke_contract::<()>(
+                        &bdc_id,
+                        &Symbol::new(&env, "transfer"),
+                        (trader.clone(), self_addr.clone(), token_id).into_val(&env),
+                    );
+                }
+                write_escrowed_tokens(&env, order_id, &escrowed);
+            }
+        }
 
         let order = Order {
             order_id,
@@ -108,6 +187,7 @@ impl MarketplaceContract {
         };
 
         write_order(&env, order_id, &order);
+        add_open_order(&env, order_id);
 
         env.events().publish(
             (symbol_short!("mkt"), symbol_short!("plac")),
@@ -128,8 +208,12 @@ impl MarketplaceContract {
             panic_with_error!(&env, MarketError::OrderFilled);
         }
 
+        Self::refund_order_escrow(&env, &order);
+
+        order.remaining_qty = 0;
         order.status = OrderStatus::Cancelled;
         write_order(&env, order_id, &order);
+        remove_open_order(&env, order_id);
 
         env.events()
             .publish((symbol_short!("mkt"), symbol_short!("canc")), order_id);
@@ -173,9 +257,6 @@ impl MarketplaceContract {
             panic_with_error!(&env, MarketError::OrderNotFound);
         });
 
-        buy_order.trader.require_auth();
-        sell_order.trader.require_auth();
-
         if buy_order.status != OrderStatus::Open || sell_order.status != OrderStatus::Open {
             panic_with_error!(&env, MarketError::OrderFilled);
         }
@@ -204,8 +285,11 @@ impl MarketplaceContract {
         if buy_order.restrictions == OrderRestriction::FillOrKill
             && buy_order.remaining_qty > sell_order.remaining_qty
         {
+            Self::refund_order_escrow(&env, &buy_order);
+            buy_order.remaining_qty = 0;
             buy_order.status = OrderStatus::Cancelled;
             write_order(&env, buy_id, &buy_order);
+            remove_open_order(&env, buy_id);
             env.events()
                 .publish((symbol_short!("mkt"), symbol_short!("canc")), buy_id);
             return (0, 0, 0);
@@ -213,8 +297,11 @@ impl MarketplaceContract {
         if sell_order.restrictions == OrderRestriction::FillOrKill
             && sell_order.remaining_qty > buy_order.remaining_qty
         {
+            Self::refund_order_escrow(&env, &sell_order);
+            sell_order.remaining_qty = 0;
             sell_order.status = OrderStatus::Cancelled;
             write_order(&env, sell_id, &sell_order);
+            remove_open_order(&env, sell_id);
             env.events()
                 .publish((symbol_short!("mkt"), symbol_short!("canc")), sell_id);
             return (0, 0, 0);
@@ -230,54 +317,49 @@ impl MarketplaceContract {
         let bdc_id = read_bdc_token(&env);
         let usdc_id = read_usdc_token(&env);
         let fee_vault = read_fee_vault(&env);
+        let self_addr = env.current_contract_address();
 
-        // Find and transfer BDC tokens
+        // Select matching escrowed BDC tokens from seller's order
+        let escrowed = read_escrowed_tokens(&env, sell_id);
         let mut tokens_to_transfer: Vec<u64> = Vec::new(&env);
-        let seller_tokens: Vec<u64> = env.invoke_contract(
-            &bdc_id,
-            &soroban_sdk::Symbol::new(&env, "tokens_by_owner"),
-            (sell_order.trader.clone(), 0u64, 100u64).into_val(&env),
-        );
+        let mut remaining_escrowed: Vec<u64> = Vec::new(&env);
 
-        for i in 0..seller_tokens.len() {
-            if u64::from(tokens_to_transfer.len()) >= fill_qty {
-                break;
-            }
-            let token_id = seller_tokens.get(i).unwrap();
-            let metadata: crate::types::BdcMetadata = env.invoke_contract(
-                &bdc_id,
-                &soroban_sdk::Symbol::new(&env, "token_metadata"),
-                (token_id,).into_val(&env),
-            );
-
-            let mut matches = true;
-            if let Some(b) = buy_order.biome_filter {
-                if metadata.biome as u32 != b {
-                    matches = false;
+        for i in 0..escrowed.len() {
+            let token_id = escrowed.get(i).unwrap();
+            if u64::from(tokens_to_transfer.len()) < fill_qty {
+                let metadata: crate::types::BdcMetadata = env.invoke_contract(
+                    &bdc_id,
+                    &Symbol::new(&env, "token_metadata"),
+                    (token_id,).into_val(&env),
+                );
+                let mut matches = true;
+                if let Some(b) = buy_order.biome_filter {
+                    if metadata.biome as u32 != b {
+                        matches = false;
+                    }
                 }
-            }
-            if let Some(v) = buy_order.vintage_filter {
-                if metadata.vintage_year != v {
-                    matches = false;
+                if let Some(v) = buy_order.vintage_filter {
+                    if metadata.vintage_year != v {
+                        matches = false;
+                    }
                 }
-            }
-            if let Some(b) = sell_order.biome_filter {
-                if metadata.biome as u32 != b {
-                    matches = false;
+                if matches {
+                    tokens_to_transfer.push_back(token_id);
+                } else {
+                    remaining_escrowed.push_back(token_id);
                 }
-            }
-            if let Some(v) = sell_order.vintage_filter {
-                if metadata.vintage_year != v {
-                    matches = false;
-                }
-            }
-
-            if matches {
-                tokens_to_transfer.push_back(token_id);
+            } else {
+                remaining_escrowed.push_back(token_id);
             }
         }
 
         if u64::from(tokens_to_transfer.len()) < fill_qty {
+            if buy_order.biome_filter.is_some() {
+                panic_with_error!(&env, MarketError::BiomeMismatch);
+            }
+            if buy_order.vintage_filter.is_some() {
+                panic_with_error!(&env, MarketError::VintageMismatch);
+            }
             panic_with_error!(&env, MarketError::InsufficientBalance);
         }
 
@@ -285,22 +367,23 @@ impl MarketplaceContract {
             let token_id = tokens_to_transfer.get(i).unwrap();
             env.invoke_contract::<()>(
                 &bdc_id,
-                &soroban_sdk::Symbol::new(&env, "transfer"),
-                (
-                    sell_order.trader.clone(),
-                    buy_order.trader.clone(),
-                    token_id,
-                )
-                    .into_val(&env),
+                &Symbol::new(&env, "transfer"),
+                (self_addr.clone(), buy_order.trader.clone(), token_id).into_val(&env),
             );
         }
 
-        // Transfer USDC
+        if remaining_escrowed.is_empty() {
+            remove_escrowed_tokens(&env, sell_id);
+        } else {
+            write_escrowed_tokens(&env, sell_id, &remaining_escrowed);
+        }
+
+        // Settle payment token from escrow
         env.invoke_contract::<()>(
             &usdc_id,
-            &soroban_sdk::Symbol::new(&env, "transfer"),
+            &Symbol::new(&env, "transfer"),
             (
-                buy_order.trader.clone(),
+                self_addr.clone(),
                 sell_order.trader.clone(),
                 fill_value - fee,
             )
@@ -309,8 +392,17 @@ impl MarketplaceContract {
         if fee > 0 {
             env.invoke_contract::<()>(
                 &usdc_id,
-                &soroban_sdk::Symbol::new(&env, "transfer"),
-                (buy_order.trader.clone(), fee_vault, fee).into_val(&env),
+                &Symbol::new(&env, "transfer"),
+                (self_addr.clone(), fee_vault, fee).into_val(&env),
+            );
+        }
+        // Refund price improvement if buyer bid above ask
+        if buy_order.price > fill_price {
+            let refund = (buy_order.price - fill_price) * i128::from(fill_qty);
+            env.invoke_contract::<()>(
+                &usdc_id,
+                &Symbol::new(&env, "transfer"),
+                (self_addr, buy_order.trader.clone(), refund).into_val(&env),
             );
         }
 
@@ -320,13 +412,22 @@ impl MarketplaceContract {
 
         if buy_order.remaining_qty == 0 {
             buy_order.status = OrderStatus::Filled;
+            remove_open_order(&env, buy_id);
         } else if buy_order.restrictions == OrderRestriction::ImmediateOrCancel {
+            Self::refund_order_escrow(&env, &buy_order);
+            buy_order.remaining_qty = 0;
             buy_order.status = OrderStatus::Cancelled;
+            remove_open_order(&env, buy_id);
         }
         if sell_order.remaining_qty == 0 {
             sell_order.status = OrderStatus::Filled;
+            remove_escrowed_tokens(&env, sell_id);
+            remove_open_order(&env, sell_id);
         } else if sell_order.restrictions == OrderRestriction::ImmediateOrCancel {
+            Self::refund_order_escrow(&env, &sell_order);
+            sell_order.remaining_qty = 0;
             sell_order.status = OrderStatus::Cancelled;
+            remove_open_order(&env, sell_id);
         }
 
         write_order(&env, buy_id, &buy_order);
@@ -348,17 +449,24 @@ impl MarketplaceContract {
 
             if let (Some(bid), Some(ask)) = (best_bid, best_ask) {
                 if bid.price >= ask.price {
-                    // Check biome filters
                     let mut can_match = true;
                     if let (Some(b_bid), Some(b_ask)) = (bid.biome_filter, ask.biome_filter) {
                         if b_bid != b_ask {
                             can_match = false;
                         }
                     }
+                    if let (Some(v_bid), Some(v_ask)) = (bid.vintage_filter, ask.vintage_filter) {
+                        if v_bid != v_ask {
+                            can_match = false;
+                        }
+                    }
 
                     if can_match {
-                        Self::match_orders(env.clone(), bid.order_id, ask.order_id);
-                        match_count += 1;
+                        let (fill_qty, _, _) =
+                            Self::match_orders(env.clone(), bid.order_id, ask.order_id);
+                        if fill_qty > 0 {
+                            match_count += 1;
+                        }
                     } else {
                         break;
                     }
@@ -370,5 +478,39 @@ impl MarketplaceContract {
             }
         }
         match_count
+    }
+}
+
+impl MarketplaceContract {
+    fn refund_order_escrow(env: &Env, order: &Order) {
+        let self_addr = env.current_contract_address();
+        match order.side {
+            OrderSide::Buy => {
+                if order.remaining_qty > 0 {
+                    let refund = order.price * i128::from(order.remaining_qty);
+                    let usdc_id = read_usdc_token(env);
+                    env.invoke_contract::<()>(
+                        &usdc_id,
+                        &Symbol::new(env, "transfer"),
+                        (self_addr, order.trader.clone(), refund).into_val(env),
+                    );
+                }
+            }
+            OrderSide::Sell => {
+                let escrowed = read_escrowed_tokens(env, order.order_id);
+                if !escrowed.is_empty() {
+                    let bdc_id = read_bdc_token(env);
+                    for i in 0..escrowed.len() {
+                        let token_id = escrowed.get(i).unwrap();
+                        env.invoke_contract::<()>(
+                            &bdc_id,
+                            &Symbol::new(env, "transfer"),
+                            (self_addr.clone(), order.trader.clone(), token_id).into_val(env),
+                        );
+                    }
+                    remove_escrowed_tokens(env, order.order_id);
+                }
+            }
+        }
     }
 }

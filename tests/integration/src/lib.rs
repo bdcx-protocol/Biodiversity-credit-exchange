@@ -209,6 +209,10 @@ mod test {
             &None,
             &None,
         );
+        // 10 credits are now escrowed in the marketplace contract
+        assert_eq!(bdc_client.balance_of(&project_dev), 20);
+        assert_eq!(bdc_client.balance_of(&mkt_id), 10);
+
         let buy_id = mkt_client.place_order(
             &buyer,
             &OrderSide::Buy,
@@ -223,6 +227,7 @@ mod test {
 
         assert_eq!(bdc_client.balance_of(&buyer), 10);
         assert_eq!(bdc_client.balance_of(&project_dev), 20);
+        assert_eq!(bdc_client.balance_of(&mkt_id), 0);
 
         // Retirement
         let ret_id = env.register(RetirementContract, ());

@@ -1,13 +1,14 @@
-use crate::storage::{read_order, read_order_counter};
+use crate::storage::{read_open_orders, read_order};
 use crate::types::{Order, OrderSide, OrderStatus};
 use soroban_sdk::{Env, Vec};
 
 pub fn buy_orders(env: &Env) -> Vec<Order> {
     let mut orders = Vec::new(env);
-    let counter = read_order_counter(env);
+    let open_ids = read_open_orders(env);
 
-    for i in 1..=counter {
-        if let Some(order) = read_order(env, i) {
+    for i in 0..open_ids.len() {
+        let oid = open_ids.get(i).unwrap();
+        if let Some(order) = read_order(env, oid) {
             if order.side == OrderSide::Buy
                 && order.status == OrderStatus::Open
                 && order.remaining_qty > 0
@@ -22,10 +23,11 @@ pub fn buy_orders(env: &Env) -> Vec<Order> {
 
 pub fn sell_orders(env: &Env) -> Vec<Order> {
     let mut orders = Vec::new(env);
-    let counter = read_order_counter(env);
+    let open_ids = read_open_orders(env);
 
-    for i in 1..=counter {
-        if let Some(order) = read_order(env, i) {
+    for i in 0..open_ids.len() {
+        let oid = open_ids.get(i).unwrap();
+        if let Some(order) = read_order(env, oid) {
             if order.side == OrderSide::Sell
                 && order.status == OrderStatus::Open
                 && order.remaining_qty > 0

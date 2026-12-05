@@ -1,5 +1,5 @@
 use crate::types::Order;
-use soroban_sdk::{symbol_short, Address, Env, IntoVal, Symbol, Val};
+use soroban_sdk::{symbol_short, Address, Env, IntoVal, Symbol, Val, Vec};
 
 const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
 const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
@@ -37,6 +37,9 @@ pub fn usdc_token_key() -> Symbol {
 }
 pub fn fee_vault_key() -> Symbol {
     symbol_short!("FVal")
+}
+pub fn open_orders_key() -> Symbol {
+    symbol_short!("OpOr")
 }
 
 pub fn write_admin(env: &Env, addr: &Address) {
@@ -124,4 +127,57 @@ pub fn write_order(env: &Env, id: u64, order: &Order) {
 
 pub fn read_order(env: &Env, id: u64) -> Option<Order> {
     env.storage().persistent().get(&order_key(id))
+}
+
+pub fn read_open_orders(env: &Env) -> Vec<u64> {
+    env.storage()
+        .instance()
+        .get(&open_orders_key())
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+pub fn write_open_orders(env: &Env, ids: &Vec<u64>) {
+    env.storage().instance().set(&open_orders_key(), ids);
+    bump_instance(env);
+}
+
+pub fn add_open_order(env: &Env, id: u64) {
+    let mut ids = read_open_orders(env);
+    ids.push_back(id);
+    write_open_orders(env, &ids);
+}
+
+pub fn remove_open_order(env: &Env, id: u64) {
+    let ids = read_open_orders(env);
+    let mut updated = Vec::new(env);
+    for i in 0..ids.len() {
+        let oid = ids.get(i).unwrap();
+        if oid != id {
+            updated.push_back(oid);
+        }
+    }
+    write_open_orders(env, &updated);
+}
+
+pub fn escrowed_tokens_key(order_id: u64) -> (Symbol, u64) {
+    (symbol_short!("escr"), order_id)
+}
+
+pub fn write_escrowed_tokens(env: &Env, order_id: u64, tokens: &Vec<u64>) {
+    let key = escrowed_tokens_key(order_id);
+    env.storage().persistent().set(&key, tokens);
+    bump_persistent(env, &key);
+}
+
+pub fn read_escrowed_tokens(env: &Env, order_id: u64) -> Vec<u64> {
+    let key = escrowed_tokens_key(order_id);
+    env.storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+pub fn remove_escrowed_tokens(env: &Env, order_id: u64) {
+    let key = escrowed_tokens_key(order_id);
+    env.storage().persistent().remove(&key);
 }

@@ -20,13 +20,55 @@ fn setup() -> (Env, Address, MarketplaceContractClient<'static>) {
 struct MockToken;
 #[contractimpl]
 impl MockToken {
-    pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
+    pub fn mint(env: Env, to: Address, amount: i128) {
+        let bal: i128 = env.storage().persistent().get(&to).unwrap_or(0);
+        env.storage().persistent().set(&to, &(bal + amount));
+    }
+
+    pub fn balance(env: Env, addr: Address) -> i128 {
+        env.storage().persistent().get(&addr).unwrap_or(0)
+    }
+
+    pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
+        from.require_auth();
+        let from_bal: i128 = env.storage().persistent().get(&from).unwrap_or(0);
+        assert!(from_bal >= amount, "MockToken: insufficient balance");
+        env.storage().persistent().set(&from, &(from_bal - amount));
+        let to_bal: i128 = env.storage().persistent().get(&to).unwrap_or(0);
+        env.storage().persistent().set(&to, &(to_bal + amount));
+    }
+}
+
+fn setup_with_tokens() -> (
+    Env,
+    Address,
+    MarketplaceContractClient<'static>,
+    BdcTokenContractClient<'static>,
+    MockTokenClient<'static>,
+    Address,
+) {
+    let (env, admin, client) = setup();
+    let bdc_id = env.register(BdcTokenContract, ());
+    let bdc_client = BdcTokenContractClient::new(&env, &bdc_id);
+    bdc_client.initialize(&admin);
+    bdc_client.authorize_minter(&admin);
+
+    let usdc_id = env.register(MockToken, ());
+    let usdc_client = MockTokenClient::new(&env, &usdc_id);
+    let fee_vault = Address::generate(&env);
+
+    client.set_bdc_token(&bdc_id);
+    client.set_usdc_token(&usdc_id);
+    client.set_fee_vault(&fee_vault);
+
+    (env, admin, client, bdc_client, usdc_client, fee_vault)
 }
 
 #[test]
 fn test_place_buy_order() {
-    let (env, _, client) = setup();
+    let (env, _, client, _bdc, usdc, _) = setup_with_tokens();
     let trader = Address::generate(&env);
+    usdc.mint(&trader, &1000);
 
     let order_id = client.place_order(
         &trader,
@@ -39,6 +81,8 @@ fn test_place_buy_order() {
     );
 
     assert_eq!(order_id, 1);
+    assert_eq!(usdc.balance(&trader), 0);
+    assert_eq!(usdc.balance(&client.address), 1000);
     let order = client.get_order(&order_id);
     assert_eq!(order.trader, trader);
     assert_eq!(order.side, OrderSide::Buy);
@@ -49,8 +93,11 @@ fn test_place_buy_order() {
 
 #[test]
 fn test_place_sell_order() {
-    let (env, _, client) = setup();
+    let (env, _, client, bdc, _usdc, _) = setup_with_tokens();
     let trader = Address::generate(&env);
+    for _ in 0..5 {
+        mint_token(&env, &bdc, &trader, 0);
+    }
 
     let order_id = client.place_order(
         &trader,
@@ -63,6 +110,8 @@ fn test_place_sell_order() {
     );
 
     assert_eq!(order_id, 1);
+    assert_eq!(bdc.balance_of(&trader), 0);
+    assert_eq!(bdc.balance_of(&client.address), 5);
     let order = client.get_order(&order_id);
     assert_eq!(order.side, OrderSide::Sell);
     assert_eq!(order.price, 120);
@@ -70,8 +119,9 @@ fn test_place_sell_order() {
 
 #[test]
 fn test_cancel_order() {
-    let (env, _, client) = setup();
+    let (env, _, client, _bdc, usdc, _) = setup_with_tokens();
     let trader = Address::generate(&env);
+    usdc.mint(&trader, &1000);
 
     let order_id = client.place_order(
         &trader,
@@ -82,17 +132,24 @@ fn test_cancel_order() {
         &None,
         &None,
     );
+    assert_eq!(usdc.balance(&trader), 0);
 
     client.cancel_order(&order_id);
     let order = client.get_order(&order_id);
     assert_eq!(order.status, OrderStatus::Cancelled);
+    assert_eq!(usdc.balance(&trader), 1000);
+    assert_eq!(usdc.balance(&client.address), 0);
 }
 
 #[test]
 fn test_best_bid_ask() {
-    let (env, _, client) = setup();
+    let (env, _, client, bdc, usdc, _) = setup_with_tokens();
     let t1 = Address::generate(&env);
     let t2 = Address::generate(&env);
+    usdc.mint(&t1, &1000);
+    for _ in 0..10 {
+        mint_token(&env, &bdc, &t2, 0);
+    }
 
     client.place_order(
         &t1,
@@ -122,10 +179,13 @@ fn test_best_bid_ask() {
 
 #[test]
 fn test_price_time_priority() {
-    let (env, _, client) = setup();
+    let (env, _, client, _bdc, usdc, _) = setup_with_tokens();
     let t1 = Address::generate(&env);
     let t2 = Address::generate(&env);
     let t3 = Address::generate(&env);
+    usdc.mint(&t1, &1000);
+    usdc.mint(&t2, &1100);
+    usdc.mint(&t3, &1000);
 
     // t1 buys at 100
     env.ledger().set_timestamp(1000);
@@ -171,9 +231,13 @@ fn test_price_time_priority() {
 
 #[test]
 fn test_biome_filtered_orders() {
-    let (env, _, client) = setup();
+    let (env, _, client, bdc, _usdc, _) = setup_with_tokens();
     let t1 = Address::generate(&env);
     let t2 = Address::generate(&env);
+    for _ in 0..10 {
+        mint_token(&env, &bdc, &t1, 1);
+        mint_token(&env, &bdc, &t2, 2);
+    }
 
     // t1 sells Biome 1
     client.place_order(
@@ -213,18 +277,24 @@ fn test_cancel_nonexistent() {
 fn setup_full<'a>(
     env: &'a Env,
     client: &MarketplaceContractClient<'a>,
-) -> (Address, BdcTokenContractClient<'a>, Address) {
+) -> (
+    Address,
+    BdcTokenContractClient<'a>,
+    MockTokenClient<'a>,
+    Address,
+) {
     let admin = client.admin();
     let bdc_id = env.register(BdcTokenContract, ());
     let bdc_client = BdcTokenContractClient::new(env, &bdc_id);
     bdc_client.initialize(&admin);
     let usdc_id = env.register(MockToken, ());
+    let usdc_client = MockTokenClient::new(env, &usdc_id);
     let fee_vault = Address::generate(env);
     client.set_bdc_token(&bdc_id);
     client.set_usdc_token(&usdc_id);
     client.set_fee_vault(&fee_vault);
     bdc_client.authorize_minter(&admin);
-    (bdc_id, bdc_client, fee_vault)
+    (bdc_id, bdc_client, usdc_client, fee_vault)
 }
 
 fn mint_token(env: &Env, bdc_client: &BdcTokenContractClient, to: &Address, biome: u8) {
@@ -257,9 +327,10 @@ fn test_match_orders_basic() {
     let (env, _admin, client) = setup();
     let seller = Address::generate(&env);
     let buyer = Address::generate(&env);
-    let (_bdc_id, bdc_client, _fv) = setup_full(&env, &client);
+    let (_bdc_id, bdc_client, usdc_client, _fv) = setup_full(&env, &client);
 
     mint_token(&env, &bdc_client, &seller, 0);
+    usdc_client.mint(&buyer, &100);
 
     let sell_id = client.place_order(
         &seller,
@@ -280,6 +351,8 @@ fn test_match_orders_basic() {
         &None,
     );
 
+    // Clear auths to verify settlement needs zero trader signatures at match time
+    env.set_auths(&[]);
     client.match_orders(&buy_id, &sell_id);
 
     let sell_order = client.get_order(&sell_id);
@@ -288,6 +361,7 @@ fn test_match_orders_basic() {
     assert_eq!(buy_order.status, OrderStatus::Filled);
 
     assert_eq!(bdc_client.owner_of(&1u64), buyer);
+    assert_eq!(usdc_client.balance(&seller), 100);
 }
 
 #[test]
@@ -295,11 +369,12 @@ fn test_match_partial_fill() {
     let (env, _admin, client) = setup();
     let seller = Address::generate(&env);
     let buyer = Address::generate(&env);
-    let (_bdc_id, bdc_client, _fv) = setup_full(&env, &client);
+    let (_bdc_id, bdc_client, usdc_client, _fv) = setup_full(&env, &client);
 
     for _ in 0..10 {
         mint_token(&env, &bdc_client, &seller, 0);
     }
+    usdc_client.mint(&buyer, &1000);
 
     let sell_id = client.place_order(
         &seller,
@@ -334,9 +409,11 @@ fn test_match_partial_fill() {
 #[test]
 #[should_panic(expected = "Error(Contract, #4)")]
 fn test_price_mismatch_rejected() {
-    let (env, _, client) = setup();
+    let (env, _, client, bdc, usdc, _) = setup_with_tokens();
     let seller = Address::generate(&env);
     let buyer = Address::generate(&env);
+    mint_token(&env, &bdc, &seller, 0);
+    usdc.mint(&buyer, &90);
 
     client.place_order(
         &seller,
@@ -365,9 +442,10 @@ fn test_biome_filter_match() {
     let (env, _admin, client) = setup();
     let seller = Address::generate(&env);
     let buyer = Address::generate(&env);
-    let (_bdc_id, bdc_client, _fv) = setup_full(&env, &client);
+    let (_bdc_id, bdc_client, usdc_client, _fv) = setup_full(&env, &client);
 
     mint_token(&env, &bdc_client, &seller, 0);
+    usdc_client.mint(&buyer, &100);
 
     let sell_id = client.place_order(
         &seller,
@@ -397,9 +475,11 @@ fn test_biome_filter_match() {
 #[test]
 #[should_panic(expected = "Error(Contract, #7)")]
 fn test_biome_mismatch_rejected() {
-    let (env, _, client) = setup();
+    let (env, _, client, bdc, usdc, _) = setup_with_tokens();
     let seller = Address::generate(&env);
     let buyer = Address::generate(&env);
+    mint_token(&env, &bdc, &seller, 1);
+    usdc.mint(&buyer, &100);
 
     client.place_order(
         &seller,
@@ -430,13 +510,15 @@ fn test_auto_match_multiple() {
     let seller2 = Address::generate(&env);
     let buyer1 = Address::generate(&env);
     let buyer2 = Address::generate(&env);
-    let (_bdc_id, bdc_client, _fv) = setup_full(&env, &client);
+    let (_bdc_id, bdc_client, usdc_client, _fv) = setup_full(&env, &client);
 
     for seller in [&seller1, &seller2] {
         for _ in 0..5 {
             mint_token(&env, &bdc_client, seller, 0);
         }
     }
+    usdc_client.mint(&buyer1, &500);
+    usdc_client.mint(&buyer2, &550);
 
     client.place_order(
         &seller1,
@@ -489,11 +571,12 @@ fn test_fee_deduction() {
     let (env, _admin, client) = setup();
     let seller = Address::generate(&env);
     let buyer = Address::generate(&env);
-    let (_bdc_id, bdc_client, _fv) = setup_full(&env, &client);
+    let (_bdc_id, bdc_client, usdc_client, fee_vault) = setup_full(&env, &client);
 
     for _ in 0..10 {
         mint_token(&env, &bdc_client, &seller, 0);
     }
+    usdc_client.mint(&buyer, &1000);
 
     let sell_id = client.place_order(
         &seller,
@@ -520,6 +603,8 @@ fn test_fee_deduction() {
     assert_eq!(fill_price, 100);
     // fee = 100 * 10 * 25 / 10000 = 2
     assert_eq!(fee, 2);
+    assert_eq!(usdc_client.balance(&seller), 998);
+    assert_eq!(usdc_client.balance(&fee_vault), 2);
 }
 
 #[test]
@@ -527,11 +612,12 @@ fn test_fok_enforcement() {
     let (env, _admin, client) = setup();
     let seller = Address::generate(&env);
     let buyer = Address::generate(&env);
-    let (_bdc_id, bdc_client, _fv) = setup_full(&env, &client);
+    let (_bdc_id, bdc_client, usdc_client, _fv) = setup_full(&env, &client);
 
     for _ in 0..5 {
         mint_token(&env, &bdc_client, &seller, 0);
     }
+    usdc_client.mint(&buyer, &1000);
 
     let buy_id = client.place_order(
         &buyer,
@@ -557,8 +643,78 @@ fn test_fok_enforcement() {
     assert_eq!(fill_qty, 0);
     let buy_order = client.get_order(&buy_id);
     assert_eq!(buy_order.status, OrderStatus::Cancelled);
+    assert_eq!(usdc_client.balance(&buyer), 1000);
     let sell_order = client.get_order(&sell_id);
     assert_eq!(sell_order.status, OrderStatus::Open);
+}
+
+#[test]
+fn test_sell_escrow_and_cancel_refund() {
+    let (env, _admin, client) = setup();
+    let seller = Address::generate(&env);
+    let (_bdc_id, bdc_client, _usdc, _fv) = setup_full(&env, &client);
+
+    for _ in 0..3 {
+        mint_token(&env, &bdc_client, &seller, 0);
+    }
+    assert_eq!(bdc_client.balance_of(&seller), 3);
+
+    let sell_id = client.place_order(
+        &seller,
+        &OrderSide::Sell,
+        &100,
+        &3,
+        &OrderRestriction::None,
+        &None,
+        &None,
+    );
+    assert_eq!(bdc_client.balance_of(&seller), 0);
+    assert_eq!(bdc_client.balance_of(&client.address), 3);
+
+    client.cancel_order(&sell_id);
+    assert_eq!(bdc_client.balance_of(&seller), 3);
+    assert_eq!(bdc_client.balance_of(&client.address), 0);
+}
+
+#[test]
+fn test_price_improvement_refund() {
+    let (env, _admin, client) = setup();
+    let seller = Address::generate(&env);
+    let buyer = Address::generate(&env);
+    let (_bdc_id, bdc_client, usdc_client, fee_vault) = setup_full(&env, &client);
+
+    for _ in 0..10 {
+        mint_token(&env, &bdc_client, &seller, 0);
+    }
+    usdc_client.mint(&buyer, &1200);
+
+    let sell_id = client.place_order(
+        &seller,
+        &OrderSide::Sell,
+        &100,
+        &10,
+        &OrderRestriction::None,
+        &None,
+        &None,
+    );
+    let buy_id = client.place_order(
+        &buyer,
+        &OrderSide::Buy,
+        &120,
+        &10,
+        &OrderRestriction::None,
+        &None,
+        &None,
+    );
+
+    let (fill_qty, fill_price, fee) = client.match_orders(&buy_id, &sell_id);
+    assert_eq!(fill_qty, 10);
+    assert_eq!(fill_price, 100);
+    assert_eq!(fee, 2);
+    // Buyer deposited 1200, filled at 1000 -> refunded 200
+    assert_eq!(usdc_client.balance(&buyer), 200);
+    assert_eq!(usdc_client.balance(&seller), 998);
+    assert_eq!(usdc_client.balance(&fee_vault), 2);
 }
 
 #[test]
