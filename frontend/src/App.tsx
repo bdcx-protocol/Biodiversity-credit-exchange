@@ -3,6 +3,7 @@ import Header from "./components/Header";
 import DashboardPage from "./pages/DashboardPage";
 import MarketplacePage from "./pages/MarketplacePage";
 import PortfolioPage from "./pages/PortfolioPage";
+import GovernancePage from "./pages/GovernancePage";
 
 export default function App() {
   return (
@@ -13,6 +14,7 @@ export default function App() {
           <Route path="/" element={<DashboardPage />} />
           <Route path="/marketplace" element={<MarketplacePage />} />
           <Route path="/portfolio" element={<PortfolioPage />} />
+          <Route path="/governance" element={<GovernancePage />} />
         </Routes>
       </main>
     </div>

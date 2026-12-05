@@ -1,17 +1,58 @@
 import { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
 import type { HabitatPolygon } from "../hooks/usePolygons";
 
 interface Props {
   polygons: HabitatPolygon[];
   height?: number;
+  onPolygonClick?: (polygon: HabitatPolygon) => void;
 }
 
-export default function PolygonMap({ polygons, height = 400 }: Props) {
+const BIOME_COLOR_MAP: Record<string, string> = {
+  "Tropical Forest": "#2d7d46",
+  "Temperate Forest": "#1b5e20",
+  Grassland: "#a4c639",
+  Wetland: "#4a90d9",
+  Mangrove: "#00695c",
+  "Coral Reef": "#e91e63",
+  Other: "#888888",
+};
+
+function buildGeoJSON(polygons: HabitatPolygon[]): GeoJSON.FeatureCollection {
+  return {
+    type: "FeatureCollection",
+    features: polygons.map((p) => ({
+      type: "Feature",
+      properties: { ...p },
+      geometry: {
+        type: "Polygon",
+        coordinates: [
+          [
+            [p.bbox[0], p.bbox[1]],
+            [p.bbox[2], p.bbox[1]],
+            [p.bbox[2], p.bbox[3]],
+            [p.bbox[0], p.bbox[3]],
+            [p.bbox[0], p.bbox[1]],
+          ],
+        ],
+      },
+    })),
+  };
+}
+
+export default function PolygonMap({
+  polygons,
+  height = 400,
+  onPolygonClick,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const [hovered, setHovered] = useState<HabitatPolygon | null>(null);
+  // Track whether the map style is loaded so polygon updates are safe
+  const [styleReady, setStyleReady] = useState(false);
 
+  // ── Initialise map (once) ──────────────────────────────────────────────────
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
@@ -26,123 +67,69 @@ export default function PolygonMap({ polygons, height = 400 }: Props) {
     map.addControl(new maplibregl.NavigationControl(), "top-right");
     mapRef.current = map;
 
+    // Fix the race: set styleReady only once the style has fully loaded.
+    map.on("style.load", () => setStyleReady(true));
+
     return () => {
+      setStyleReady(false);
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
+  // ── Update polygon layer whenever data or style changes ───────────────────
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map || !styleReady) return;
 
-    const sourceId = "polygons";
-    if (map.getSource(sourceId)) {
-      (map.getSource(sourceId) as maplibregl.GeoJSONSource).setData({
-        type: "FeatureCollection",
-        features: polygons.map((p) => ({
-          type: "Feature",
-          properties: {
-            id: p.id,
-            name: p.name,
-            biome: p.biome,
-            credits: p.credits,
-            areaHa: p.areaHa,
-            country: p.country,
-            status: p.status,
-          },
-          geometry: {
-            type: "Polygon",
-            coordinates: [
-              [
-                [p.bbox[0], p.bbox[1]],
-                [p.bbox[2], p.bbox[1]],
-                [p.bbox[2], p.bbox[3]],
-                [p.bbox[0], p.bbox[3]],
-                [p.bbox[0], p.bbox[1]],
-              ],
-            ],
-          },
-        })),
-      });
-    } else {
-      map.addSource(sourceId, {
-        type: "geojson",
-        data: {
-          type: "FeatureCollection",
-          features: polygons.map((p) => ({
-            type: "Feature",
-            properties: {
-              id: p.id,
-              name: p.name,
-              biome: p.biome,
-              credits: p.credits,
-              areaHa: p.areaHa,
-              country: p.country,
-              status: p.status,
-            },
-            geometry: {
-              type: "Polygon",
-              coordinates: [
-                [
-                  [p.bbox[0], p.bbox[1]],
-                  [p.bbox[2], p.bbox[1]],
-                  [p.bbox[2], p.bbox[3]],
-                  [p.bbox[0], p.bbox[3]],
-                  [p.bbox[0], p.bbox[1]],
-                ],
-              ],
-            },
-          })),
-        },
-      });
+    const SOURCE_ID = "bdcx-polygons";
+    const geojson = buildGeoJSON(polygons);
 
-      map.addLayer({
-        id: "polygons-fill",
-        type: "fill",
-        source: sourceId,
-        paint: {
-          "fill-color": [
-            "match",
-            ["get", "biome"],
-            "Tropical Rainforest",
-            "#2d7d46",
-            "Grassland",
-            "#a4c639",
-            "Wetland",
-            "#4a90d9",
-            "#888888",
-          ],
-          "fill-opacity": 0.35,
-        },
-      });
-
-      map.addLayer({
-        id: "polygons-outline",
-        type: "line",
-        source: sourceId,
-        paint: {
-          "line-color": "#1a3a2a",
-          "line-width": 1.5,
-          "line-opacity": 0.7,
-        },
-      });
+    if (map.getSource(SOURCE_ID)) {
+      (map.getSource(SOURCE_ID) as maplibregl.GeoJSONSource).setData(geojson);
+      return;
     }
+
+    // Add source + layers
+    map.addSource(SOURCE_ID, { type: "geojson", data: geojson });
+    void BIOME_COLOR_MAP; // available for future biome-based expressions
+
+    map.addLayer({
+      id: "polygons-fill",
+      type: "fill",
+      source: SOURCE_ID,
+      paint: {
+        "fill-color": [
+          "match",
+          ["get", "biome"],
+          "Tropical Forest",   "#2d7d46",
+          "Temperate Forest",  "#1b5e20",
+          "Grassland",         "#a4c639",
+          "Wetland",           "#4a90d9",
+          "Mangrove",          "#00695c",
+          "Coral Reef",        "#e91e63",
+          /* default */        "#888888",
+        ] as maplibregl.DataDrivenPropertyValueSpecification<string>,
+        "fill-opacity": 0.35,
+      },
+    });
+
+    map.addLayer({
+      id: "polygons-outline",
+      type: "line",
+      source: SOURCE_ID,
+      paint: {
+        "line-color": "#1a3a2a",
+        "line-width": 1.5,
+        "line-opacity": 0.75,
+      },
+    });
 
     map.on("mouseenter", "polygons-fill", (e) => {
       map.getCanvas().style.cursor = "pointer";
-      if (e.features?.[0]?.properties) {
-        const props = e.features[0].properties;
-        setHovered({
-          id: props.id,
-          name: props.name,
-          bbox: [0, 0, 0, 0],
-          biome: props.biome,
-          credits: props.credits,
-          areaHa: props.areaHa,
-          country: props.country,
-          status: props.status,
-        });
+      const props = e.features?.[0]?.properties;
+      if (props) {
+        setHovered(props as HabitatPolygon);
       }
     });
 
@@ -150,30 +137,54 @@ export default function PolygonMap({ polygons, height = 400 }: Props) {
       map.getCanvas().style.cursor = "";
       setHovered(null);
     });
-  }, [polygons]);
+
+    map.on("click", "polygons-fill", (e) => {
+      const props = e.features?.[0]?.properties as HabitatPolygon | undefined;
+      if (props && onPolygonClick) onPolygonClick(props);
+    });
+  }, [polygons, styleReady, onPolygonClick]);
 
   return (
-    <div style={{ position: "relative", borderRadius: 8, overflow: "hidden" }}>
+    <div
+      style={{
+        position: "relative",
+        borderRadius: 8,
+        overflow: "hidden",
+        border: "1px solid #e0e0e0",
+      }}
+    >
       <div ref={containerRef} style={{ width: "100%", height }} />
+
       {hovered && (
         <div
           style={{
             position: "absolute",
             bottom: 12,
             left: 12,
-            background: "rgba(255,255,255,0.95)",
+            background: "rgba(255,255,255,0.97)",
             padding: "10px 14px",
             borderRadius: 8,
             fontSize: 13,
             boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
             pointerEvents: "none",
+            lineHeight: 1.5,
           }}
         >
           <strong>{hovered.name}</strong>
           <br />
-          {hovered.biome} · {hovered.areaHa.toLocaleString()} ha
+          {hovered.biome} · {Number(hovered.areaHa).toLocaleString()} ha
           <br />
-          {hovered.credits.toLocaleString()} credits · {hovered.country}
+          {Number(hovered.credits).toLocaleString()} credits minted ·{" "}
+          {hovered.country}
+          <br />
+          <span
+            style={{
+              color: hovered.status === "active" ? "#2d7d46" : "#c0392b",
+              fontWeight: 600,
+            }}
+          >
+            {hovered.status}
+          </span>
         </div>
       )}
     </div>
