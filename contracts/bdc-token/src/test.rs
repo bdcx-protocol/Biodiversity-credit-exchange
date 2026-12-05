@@ -255,4 +255,39 @@ mod test {
         assert_eq!(topic0, symbol_short!("bdc"));
         assert_eq!(topic1, symbol_short!("mint"));
     }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #1)")]
+    fn test_reinitialize_rejected() {
+        let (_env, client, admin, _minter, _receiver) = setup();
+        client.initialize(&admin);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #1)")]
+    fn test_unauthorized_burn_rejected() {
+        let (env, client, _admin, _minter, receiver) = setup();
+        let token_id = mint_token(&env, &client, &receiver);
+        let attacker = Address::generate(&env);
+        client.burn(&attacker, &token_id);
+    }
+
+    #[test]
+    fn test_retire_token_records_receipt() {
+        let (env, client, _admin, _minter, receiver) = setup();
+        env.ledger().set_timestamp(9000);
+        let burner = Address::generate(&env);
+        client.authorize_burner(&burner);
+        let token_id = mint_token(&env, &client, &receiver);
+        let receipt_id = BytesN::from_array(&env, &[9u8; 32]);
+
+        client.retire_token(&burner, &receiver, &token_id, &receipt_id);
+
+        let meta = client.token_metadata(&token_id);
+        assert_eq!(meta.state, BdcState::Retired);
+        assert_eq!(meta.retired_at, Some(9000));
+        assert_eq!(meta.retirement_receipt, Some(receipt_id));
+        assert_eq!(client.total_supply(), 0);
+        assert_eq!(client.balance_of(&receiver), 0);
+    }
 }

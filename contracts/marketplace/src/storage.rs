@@ -1,5 +1,24 @@
 use crate::types::Order;
-use soroban_sdk::{symbol_short, Address, Env, Symbol};
+use soroban_sdk::{symbol_short, Address, Env, IntoVal, Symbol, Val};
+
+const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
+const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
+const PERSISTENT_LIFETIME_THRESHOLD: u32 = 17_280;
+const PERSISTENT_BUMP_AMOUNT: u32 = 518_400;
+
+pub fn bump_instance(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+}
+
+pub fn bump_persistent<K: IntoVal<Env, Val>>(env: &Env, key: &K) {
+    env.storage().persistent().extend_ttl(
+        key,
+        PERSISTENT_LIFETIME_THRESHOLD,
+        PERSISTENT_BUMP_AMOUNT,
+    );
+}
 
 pub fn admin_key() -> Symbol {
     symbol_short!("Admin")
@@ -22,6 +41,7 @@ pub fn fee_vault_key() -> Symbol {
 
 pub fn write_admin(env: &Env, addr: &Address) {
     env.storage().instance().set(&admin_key(), addr);
+    bump_instance(env);
 }
 
 pub fn read_admin(env: &Env) -> Address {
@@ -31,8 +51,13 @@ pub fn read_admin(env: &Env) -> Address {
         .expect("marketplace: Admin not set")
 }
 
+pub fn has_admin(env: &Env) -> bool {
+    env.storage().instance().has(&admin_key())
+}
+
 pub fn write_fee_rate(env: &Env, rate: u32) {
     env.storage().instance().set(&fee_rate_key(), &rate);
+    bump_instance(env);
 }
 
 pub fn read_fee_rate(env: &Env) -> u32 {
@@ -41,6 +66,7 @@ pub fn read_fee_rate(env: &Env) -> u32 {
 
 pub fn write_order_counter(env: &Env, count: u64) {
     env.storage().instance().set(&order_counter_key(), &count);
+    bump_instance(env);
 }
 
 pub fn read_order_counter(env: &Env) -> u64 {
@@ -52,6 +78,7 @@ pub fn read_order_counter(env: &Env) -> u64 {
 
 pub fn write_bdc_token(env: &Env, addr: &Address) {
     env.storage().instance().set(&bdc_token_key(), addr);
+    bump_instance(env);
 }
 
 pub fn read_bdc_token(env: &Env) -> Address {
@@ -63,6 +90,7 @@ pub fn read_bdc_token(env: &Env) -> Address {
 
 pub fn write_usdc_token(env: &Env, addr: &Address) {
     env.storage().instance().set(&usdc_token_key(), addr);
+    bump_instance(env);
 }
 
 pub fn read_usdc_token(env: &Env) -> Address {
@@ -74,6 +102,7 @@ pub fn read_usdc_token(env: &Env) -> Address {
 
 pub fn write_fee_vault(env: &Env, addr: &Address) {
     env.storage().instance().set(&fee_vault_key(), addr);
+    bump_instance(env);
 }
 
 pub fn read_fee_vault(env: &Env) -> Address {
@@ -88,7 +117,9 @@ pub fn order_key(id: u64) -> (Symbol, u64) {
 }
 
 pub fn write_order(env: &Env, id: u64, order: &Order) {
-    env.storage().persistent().set(&order_key(id), order);
+    let key = order_key(id);
+    env.storage().persistent().set(&key, order);
+    bump_persistent(env, &key);
 }
 
 pub fn read_order(env: &Env, id: u64) -> Option<Order> {

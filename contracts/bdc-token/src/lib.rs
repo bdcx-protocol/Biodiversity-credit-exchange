@@ -18,6 +18,9 @@ pub struct BdcTokenContract;
 #[contractimpl]
 impl BdcTokenContract {
     pub fn initialize(env: Env, admin: Address) {
+        if has_admin(&env) {
+            panic_with_error!(&env, BdcTokenError::Unauthorized);
+        }
         admin.require_auth();
         write_admin(&env, &admin);
         write_token_id_counter(&env, 0);
@@ -173,12 +176,56 @@ impl BdcTokenContract {
         }
 
         let mut token = read_token(&env, token_id).unwrap();
+        let is_authorized_burner =
+            has_authorized_burner(&env) && caller == read_authorized_burner(&env);
+        if caller != token.owner && !is_authorized_burner {
+            panic_with_error!(&env, BdcTokenError::Unauthorized);
+        }
         if token.metadata.state != BdcState::Active {
             panic_with_error!(&env, BdcTokenError::BdcAlreadyRetired);
         }
 
         token.metadata.state = BdcState::Retired;
         token.metadata.retired_at = Some(env.ledger().timestamp());
+        write_token(&env, token_id, &token);
+
+        write_owner_count(&env, &token.owner, read_owner_count(&env, &token.owner) - 1);
+        write_total_supply(&env, read_total_supply(&env) - 1);
+
+        env.events().publish(
+            (symbol_short!("bdc"), symbol_short!("burn")),
+            (token_id, caller),
+        );
+    }
+
+    pub fn retire_token(
+        env: Env,
+        caller: Address,
+        owner: Address,
+        token_id: u64,
+        receipt_id: BytesN<32>,
+    ) {
+        caller.require_auth();
+
+        if !has_authorized_burner(&env) || caller != read_authorized_burner(&env) {
+            panic_with_error!(&env, BdcTokenError::Unauthorized);
+        }
+
+        if !has_token(&env, token_id) {
+            panic_with_error!(&env, BdcTokenError::TokenNotFound);
+        }
+
+        let mut token = read_token(&env, token_id).unwrap();
+        if token.owner != owner {
+            panic_with_error!(&env, BdcTokenError::Unauthorized);
+        }
+        if token.metadata.state != BdcState::Active {
+            panic_with_error!(&env, BdcTokenError::BdcAlreadyRetired);
+        }
+
+        token.metadata.state = BdcState::Retired;
+        token.metadata.retired_at = Some(env.ledger().timestamp());
+        token.metadata.retirement_receipt = Some(receipt_id);
         write_token(&env, token_id, &token);
 
         write_owner_count(&env, &token.owner, read_owner_count(&env, &token.owner) - 1);

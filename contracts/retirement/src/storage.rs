@@ -1,7 +1,26 @@
 #![allow(dead_code)]
-use soroban_sdk::{symbol_short, xdr::ToXdr, Address, Bytes, BytesN, Env, Symbol, Vec};
+use soroban_sdk::{symbol_short, xdr::ToXdr, Address, Bytes, BytesN, Env, IntoVal, Symbol, Val, Vec};
 
 use crate::types::RetirementReceipt;
+
+const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
+const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
+const PERSISTENT_LIFETIME_THRESHOLD: u32 = 17_280;
+const PERSISTENT_BUMP_AMOUNT: u32 = 518_400;
+
+pub fn bump_instance(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+}
+
+pub fn bump_persistent<K: IntoVal<Env, Val>>(env: &Env, key: &K) {
+    env.storage().persistent().extend_ttl(
+        key,
+        PERSISTENT_LIFETIME_THRESHOLD,
+        PERSISTENT_BUMP_AMOUNT,
+    );
+}
 
 pub fn admin_key() -> Symbol {
     symbol_short!("Admin")
@@ -18,6 +37,7 @@ pub fn receipt_counter_key() -> Symbol {
 // Admin
 pub fn write_admin(env: &Env, admin: &Address) {
     env.storage().instance().set(&admin_key(), admin);
+    bump_instance(env);
 }
 
 pub fn read_admin(env: &Env) -> Address {
@@ -31,6 +51,7 @@ pub fn has_admin(env: &Env) -> bool {
 // BDC Token Address
 pub fn write_bdc_token(env: &Env, addr: &Address) {
     env.storage().instance().set(&bdc_token_key(), addr);
+    bump_instance(env);
 }
 
 pub fn read_bdc_token(env: &Env) -> Address {
@@ -46,6 +67,7 @@ pub fn write_receipt_counter(env: &Env, counter: u64) {
     env.storage()
         .instance()
         .set(&receipt_counter_key(), &counter);
+    bump_instance(env);
 }
 
 pub fn read_receipt_counter(env: &Env) -> u64 {
@@ -66,6 +88,7 @@ pub fn receipt_key(env: &Env, receipt_id: &BytesN<32>) -> Bytes {
 pub fn write_receipt(env: &Env, receipt_id: &BytesN<32>, receipt: &RetirementReceipt) {
     let key = receipt_key(env, receipt_id);
     env.storage().persistent().set(&key, receipt);
+    bump_persistent(env, &key);
 }
 
 pub fn read_receipt(env: &Env, receipt_id: &BytesN<32>) -> Option<RetirementReceipt> {
@@ -90,6 +113,7 @@ pub fn retired_key(env: &Env, token_id: u64) -> Bytes {
 pub fn write_retired(env: &Env, token_id: u64) {
     let key = retired_key(env, token_id);
     env.storage().persistent().set(&key, &true);
+    bump_persistent(env, &key);
 }
 
 pub fn read_retired(env: &Env, token_id: u64) -> bool {
@@ -115,6 +139,7 @@ pub fn write_claim_index(
 ) {
     let key = claim_index_key(env, polygon_id, retirer);
     env.storage().persistent().set(&key, receipt_ids);
+    bump_persistent(env, &key);
 }
 
 pub fn read_claim_index(env: &Env, polygon_id: &BytesN<32>, retirer: &Address) -> Vec<BytesN<32>> {

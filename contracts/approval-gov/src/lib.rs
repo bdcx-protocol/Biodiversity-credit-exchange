@@ -23,6 +23,9 @@ pub struct ApprovalGovContract;
 #[contractimpl]
 impl ApprovalGovContract {
     pub fn initialize(env: Env, admin: Address, min_weight: u32, voting_period_secs: u64) {
+        if has_admin(&env) {
+            panic_with_error!(&env, ApprovalError::Unauthorized);
+        }
         admin.require_auth();
         write_admin(&env, &admin);
         write_min_threshold(&env, min_weight);

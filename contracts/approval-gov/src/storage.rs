@@ -1,7 +1,26 @@
 #![allow(dead_code)]
-use soroban_sdk::{symbol_short, xdr::ToXdr, Address, Bytes, Env, Symbol};
+use soroban_sdk::{symbol_short, xdr::ToXdr, Address, Bytes, Env, IntoVal, Symbol, Val};
 
 use crate::types::{Proposal, Stakeholder};
+
+const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
+const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
+const PERSISTENT_LIFETIME_THRESHOLD: u32 = 17_280;
+const PERSISTENT_BUMP_AMOUNT: u32 = 518_400;
+
+pub fn bump_instance(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+}
+
+pub fn bump_persistent<K: IntoVal<Env, Val>>(env: &Env, key: &K) {
+    env.storage().persistent().extend_ttl(
+        key,
+        PERSISTENT_LIFETIME_THRESHOLD,
+        PERSISTENT_BUMP_AMOUNT,
+    );
+}
 
 pub fn admin_key() -> Symbol {
     symbol_short!("Admin")
@@ -34,6 +53,7 @@ pub fn stakeholder_counter_key() -> Symbol {
 // Admin
 pub fn write_admin(env: &Env, admin: &Address) {
     env.storage().instance().set(&admin_key(), admin);
+    bump_instance(env);
 }
 
 pub fn read_admin(env: &Env) -> Address {
@@ -43,9 +63,14 @@ pub fn read_admin(env: &Env) -> Address {
         .expect("approval-gov: Admin not set")
 }
 
+pub fn has_admin(env: &Env) -> bool {
+    env.storage().instance().has(&admin_key())
+}
+
 // BDC Token
 pub fn write_bdc_token(env: &Env, addr: &Address) {
     env.storage().instance().set(&bdc_token_key(), addr);
+    bump_instance(env);
 }
 
 pub fn read_bdc_token(env: &Env) -> Address {
@@ -62,6 +87,7 @@ pub fn has_bdc_token(env: &Env) -> bool {
 // MRV Oracle
 pub fn write_mrv_oracle(env: &Env, addr: &Address) {
     env.storage().instance().set(&mrv_oracle_key(), addr);
+    bump_instance(env);
 }
 
 pub fn read_mrv_oracle(env: &Env) -> Address {
@@ -80,6 +106,7 @@ pub fn write_min_threshold(env: &Env, min_weight: u32) {
     env.storage()
         .instance()
         .set(&min_threshold_key(), &min_weight);
+    bump_instance(env);
 }
 
 pub fn read_min_threshold(env: &Env) -> u32 {
@@ -92,6 +119,7 @@ pub fn read_min_threshold(env: &Env) -> u32 {
 // Voting period (seconds)
 pub fn write_voting_period(env: &Env, secs: u64) {
     env.storage().instance().set(&voting_period_key(), &secs);
+    bump_instance(env);
 }
 
 pub fn read_voting_period(env: &Env) -> u64 {
@@ -106,6 +134,7 @@ pub fn write_proposal_counter(env: &Env, count: u64) {
     env.storage()
         .instance()
         .set(&proposal_counter_key(), &count);
+    bump_instance(env);
 }
 
 pub fn read_proposal_counter(env: &Env) -> u64 {
@@ -120,6 +149,7 @@ pub fn write_stakeholder_counter(env: &Env, count: u32) {
     env.storage()
         .instance()
         .set(&stakeholder_counter_key(), &count);
+    bump_instance(env);
 }
 
 pub fn read_stakeholder_counter(env: &Env) -> u32 {
@@ -140,6 +170,7 @@ pub fn stakeholder_key(env: &Env, addr: &Address) -> Bytes {
 pub fn write_stakeholder(env: &Env, addr: &Address, stakeholder: &Stakeholder) {
     let key = stakeholder_key(env, addr);
     env.storage().persistent().set(&key, stakeholder);
+    bump_persistent(env, &key);
 }
 
 pub fn read_stakeholder(env: &Env, addr: &Address) -> Option<Stakeholder> {
@@ -164,6 +195,7 @@ pub fn proposal_key(env: &Env, proposal_id: u64) -> Bytes {
 pub fn write_proposal(env: &Env, proposal_id: u64, proposal: &Proposal) {
     let key = proposal_key(env, proposal_id);
     env.storage().persistent().set(&key, proposal);
+    bump_persistent(env, &key);
 }
 
 pub fn read_proposal(env: &Env, proposal_id: u64) -> Option<Proposal> {

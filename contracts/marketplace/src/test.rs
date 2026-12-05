@@ -560,3 +560,10 @@ fn test_fok_enforcement() {
     let sell_order = client.get_order(&sell_id);
     assert_eq!(sell_order.status, OrderStatus::Open);
 }
+
+#[test]
+#[should_panic(expected = "Error(Contract, #1)")]
+fn test_reinitialize_rejected() {
+    let (_env, admin, client) = setup();
+    client.initialize(&admin);
+}

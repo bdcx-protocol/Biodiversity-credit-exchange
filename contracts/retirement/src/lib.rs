@@ -23,6 +23,9 @@ pub struct RetirementContract;
 #[contractimpl]
 impl RetirementContract {
     pub fn initialize(env: Env, admin: Address) {
+        if has_admin(&env) {
+            panic_with_error!(&env, RetirementError::Unauthorized);
+        }
         admin.require_auth();
         write_admin(&env, &admin);
         write_receipt_counter(&env, 0);

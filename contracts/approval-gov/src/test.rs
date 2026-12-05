@@ -401,3 +401,12 @@ fn test_close_proposal_rejected_after_deadline() {
     let proposal = client.get_proposal(&pid);
     assert_eq!(proposal.state, ProposalState::Rejected);
 }
+
+#[test]
+#[should_panic(expected = "Error(Contract, #1)")]
+fn test_reinitialize_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (admin, client) = setup_test(&env);
+    client.initialize(&admin, &3u32, &604800u64);
+}

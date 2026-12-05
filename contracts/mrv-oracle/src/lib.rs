@@ -24,6 +24,10 @@ pub struct MrvOracleContract;
 #[contractimpl]
 impl MrvOracleContract {
     pub fn initialize(env: Env, admin: Address) {
+        if has_admin(&env) {
+            panic_with_error!(&env, MrvOracleError::Unauthorized);
+        }
+        admin.require_auth();
         write_admin(&env, &admin);
         write_paused(&env, false);
         write_threshold(&env, 1, 1);

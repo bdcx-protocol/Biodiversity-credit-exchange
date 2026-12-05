@@ -22,6 +22,9 @@ pub struct MarketplaceContract;
 #[contractimpl]
 impl MarketplaceContract {
     pub fn initialize(env: Env, admin: Address) {
+        if has_admin(&env) {
+            panic_with_error!(&env, MarketError::Unauthorized);
+        }
         admin.require_auth();
         write_admin(&env, &admin);
         write_fee_rate(&env, 25);

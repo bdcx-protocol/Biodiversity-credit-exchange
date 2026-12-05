@@ -1,7 +1,26 @@
 #![allow(dead_code)]
-use soroban_sdk::{symbol_short, xdr::ToXdr, Address, Bytes, BytesN, Env, Symbol};
+use soroban_sdk::{symbol_short, xdr::ToXdr, Address, Bytes, BytesN, Env, IntoVal, Symbol, Val};
 
 use crate::types::BdcTokenValue;
+
+const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
+const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
+const PERSISTENT_LIFETIME_THRESHOLD: u32 = 17_280;
+const PERSISTENT_BUMP_AMOUNT: u32 = 518_400;
+
+pub fn bump_instance(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+}
+
+pub fn bump_persistent<K: IntoVal<Env, Val>>(env: &Env, key: &K) {
+    env.storage().persistent().extend_ttl(
+        key,
+        PERSISTENT_LIFETIME_THRESHOLD,
+        PERSISTENT_BUMP_AMOUNT,
+    );
+}
 
 pub fn admin_key() -> Symbol {
     symbol_short!("Admin")
@@ -26,6 +45,7 @@ pub fn authorized_burner_key() -> Symbol {
 // Admin
 pub fn write_admin(env: &Env, admin: &Address) {
     env.storage().instance().set(&admin_key(), admin);
+    bump_instance(env);
 }
 
 pub fn read_admin(env: &Env) -> Address {
@@ -44,6 +64,7 @@ pub fn write_token_id_counter(env: &Env, count: u64) {
     env.storage()
         .instance()
         .set(&token_id_counter_key(), &count);
+    bump_instance(env);
 }
 
 pub fn read_token_id_counter(env: &Env) -> u64 {
@@ -56,6 +77,7 @@ pub fn read_token_id_counter(env: &Env) -> u64 {
 // Total Supply
 pub fn write_total_supply(env: &Env, count: u64) {
     env.storage().instance().set(&total_supply_key(), &count);
+    bump_instance(env);
 }
 
 pub fn read_total_supply(env: &Env) -> u64 {
@@ -70,6 +92,7 @@ pub fn write_authorized_minter(env: &Env, minter: &Address) {
     env.storage()
         .instance()
         .set(&authorized_minter_key(), minter);
+    bump_instance(env);
 }
 
 pub fn read_authorized_minter(env: &Env) -> Address {
@@ -88,6 +111,7 @@ pub fn write_authorized_burner(env: &Env, burner: &Address) {
     env.storage()
         .instance()
         .set(&authorized_burner_key(), burner);
+    bump_instance(env);
 }
 
 pub fn read_authorized_burner(env: &Env) -> Address {
@@ -113,6 +137,7 @@ pub fn token_storage_key(env: &Env, token_id: u64) -> Bytes {
 pub fn write_token(env: &Env, token_id: u64, token: &BdcTokenValue) {
     let key = token_storage_key(env, token_id);
     env.storage().persistent().set(&key, token);
+    bump_persistent(env, &key);
 }
 
 pub fn read_token(env: &Env, token_id: u64) -> Option<BdcTokenValue> {
@@ -136,6 +161,7 @@ pub fn owner_count_key(env: &Env, owner: &Address) -> Bytes {
 pub fn write_owner_count(env: &Env, owner: &Address, count: u64) {
     let key = owner_count_key(env, owner);
     env.storage().persistent().set(&key, &count);
+    bump_persistent(env, &key);
 }
 
 pub fn read_owner_count(env: &Env, owner: &Address) -> u64 {
@@ -154,6 +180,7 @@ pub fn polygon_token_count_key(env: &Env, polygon_id: &BytesN<32>) -> Bytes {
 pub fn write_polygon_token_count(env: &Env, polygon_id: &BytesN<32>, count: u64) {
     let key = polygon_token_count_key(env, polygon_id);
     env.storage().persistent().set(&key, &count);
+    bump_persistent(env, &key);
 }
 
 pub fn read_polygon_token_count(env: &Env, polygon_id: &BytesN<32>) -> u64 {

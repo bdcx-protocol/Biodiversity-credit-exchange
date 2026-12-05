@@ -1,7 +1,26 @@
 #![allow(dead_code)]
-use soroban_sdk::{symbol_short, Address, Bytes, BytesN, Env, Symbol};
+use soroban_sdk::{symbol_short, Address, Bytes, BytesN, Env, IntoVal, Symbol, Val};
 
 use crate::types::{HabitatPolygon, OracleNode, SurveyRecord};
+
+const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
+const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
+const PERSISTENT_LIFETIME_THRESHOLD: u32 = 17_280;
+const PERSISTENT_BUMP_AMOUNT: u32 = 518_400;
+
+pub fn bump_instance(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+}
+
+pub fn bump_persistent<K: IntoVal<Env, Val>>(env: &Env, key: &K) {
+    env.storage().persistent().extend_ttl(
+        key,
+        PERSISTENT_LIFETIME_THRESHOLD,
+        PERSISTENT_BUMP_AMOUNT,
+    );
+}
 
 pub fn admin_key() -> Symbol {
     symbol_short!("Admin")
@@ -34,6 +53,7 @@ pub fn approval_gov_key() -> Symbol {
 // Admin
 pub fn write_admin(env: &Env, admin: &Address) {
     env.storage().instance().set(&admin_key(), admin);
+    bump_instance(env);
 }
 
 pub fn read_admin(env: &Env) -> Address {
@@ -50,6 +70,7 @@ pub fn has_admin(env: &Env) -> bool {
 // Pause
 pub fn write_paused(env: &Env, paused: bool) {
     env.storage().instance().set(&paused_key(), &paused);
+    bump_instance(env);
 }
 
 pub fn read_paused(env: &Env) -> bool {
@@ -60,6 +81,7 @@ pub fn read_paused(env: &Env) -> bool {
 pub fn write_threshold(env: &Env, n: u32, d: u32) {
     env.storage().instance().set(&threshold_n_key(), &n);
     env.storage().instance().set(&threshold_d_key(), &d);
+    bump_instance(env);
 }
 
 pub fn read_threshold(env: &Env) -> (u32, u32) {
@@ -79,6 +101,7 @@ pub fn read_threshold(env: &Env) -> (u32, u32) {
 // Oracle Count
 pub fn write_oracle_count(env: &Env, count: u32) {
     env.storage().instance().set(&oracle_count_key(), &count);
+    bump_instance(env);
 }
 
 pub fn read_oracle_count(env: &Env) -> u32 {
@@ -91,6 +114,7 @@ pub fn read_oracle_count(env: &Env) -> u32 {
 // BDC Token Address
 pub fn write_bdc_token(env: &Env, addr: &Address) {
     env.storage().instance().set(&bdc_token_key(), addr);
+    bump_instance(env);
 }
 
 pub fn read_bdc_token(env: &Env) -> Address {
@@ -107,6 +131,7 @@ pub fn has_bdc_token(env: &Env) -> bool {
 // Approval Gov Address
 pub fn write_approval_gov(env: &Env, addr: &Address) {
     env.storage().instance().set(&approval_gov_key(), addr);
+    bump_instance(env);
 }
 
 pub fn read_approval_gov(env: &Env) -> Address {
@@ -131,6 +156,7 @@ pub fn oracle_key(env: &Env, pubkey: &BytesN<32>) -> Bytes {
 pub fn write_oracle(env: &Env, pubkey: &BytesN<32>, node: &OracleNode) {
     let key = oracle_key(env, pubkey);
     env.storage().persistent().set(&key, node);
+    bump_persistent(env, &key);
 }
 
 pub fn read_oracle(env: &Env, pubkey: &BytesN<32>) -> Option<OracleNode> {
@@ -154,6 +180,7 @@ pub fn polygon_key(env: &Env, polygon_id: &BytesN<32>) -> Bytes {
 pub fn write_polygon(env: &Env, polygon_id: &BytesN<32>, polygon: &HabitatPolygon) {
     let key = polygon_key(env, polygon_id);
     env.storage().persistent().set(&key, polygon);
+    bump_persistent(env, &key);
 }
 
 pub fn read_polygon(env: &Env, polygon_id: &BytesN<32>) -> Option<HabitatPolygon> {
@@ -177,6 +204,7 @@ pub fn survey_key(env: &Env, survey_hash: &BytesN<32>) -> Bytes {
 pub fn write_survey(env: &Env, survey_hash: &BytesN<32>, survey: &SurveyRecord) {
     let key = survey_key(env, survey_hash);
     env.storage().persistent().set(&key, survey);
+    bump_persistent(env, &key);
 }
 
 pub fn read_survey(env: &Env, survey_hash: &BytesN<32>) -> Option<SurveyRecord> {

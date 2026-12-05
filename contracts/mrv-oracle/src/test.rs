@@ -4,6 +4,7 @@ use super::*;
 use soroban_sdk::{testutils::Address as _, Address, Bytes, BytesN, Env, Vec};
 
 fn setup_test(env: &Env) -> (Address, MrvOracleContractClient<'static>) {
+    env.mock_all_auths();
     let admin = Address::generate(env);
     let contract_id = env.register(MrvOracleContract, ());
     let client = MrvOracleContractClient::new(env, &contract_id);
@@ -523,4 +524,12 @@ fn test_duplicate_survey_rejected() {
     client.submit_survey(&data);
     // Duplicate - same inputs produce same hash
     client.submit_survey(&data);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #1)")]
+fn test_reinitialize_rejected() {
+    let env = Env::default();
+    let (admin, client) = setup_test(&env);
+    client.initialize(&admin);
 }

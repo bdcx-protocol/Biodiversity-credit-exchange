@@ -267,3 +267,10 @@ fn test_point_in_polygon_simple() {
     let p_out = Point { lat: 15, lon: 15 };
     assert!(!retire_client.prove_polygon_containment(&p_out, &poly));
 }
+
+#[test]
+#[should_panic(expected = "Error(Contract, #1)")]
+fn test_reinitialize_rejected() {
+    let (_env, admin, retire_client, _bdc_client, _retirer) = setup();
+    retire_client.initialize(&admin);
+}
