@@ -21,7 +21,7 @@ set -euo pipefail
 # The identity must be the same admin used in deploy.sh (default: admin).
 ###############################################################################
 
-ADMIN="${1:-admin}"
+ADMIN_KEY="${1:-admin}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENV_FILE="$REPO_ROOT/.env"
 
@@ -34,16 +34,15 @@ fi
 source "$ENV_FILE"
 
 NETWORK="${NETWORK:-testnet}"
+ADMIN_ADDR=$(stellar keys address "$ADMIN_KEY")
 
 echo "==> BDCX Testnet Seed"
 echo "    Network : $NETWORK"
-echo "    Admin   : $ADMIN"
+echo "    Admin   : $ADMIN_KEY ($ADMIN_ADDR)"
 echo "    BDC     : $BDC_TOKEN_ID"
 echo "    MRV     : $MRV_ORACLE_ID"
 echo "    GOV     : $APPROVAL_GOV_ID"
 echo ""
-
-ADMIN_ADDR=$(stellar keys address "$ADMIN")
 
 invoke_fn() {
     local id="$1"
@@ -51,7 +50,7 @@ invoke_fn() {
     shift 2
     stellar contract invoke \
         --id "$id" \
-        --source-account "$ADMIN" \
+        --source-account "$ADMIN_KEY" \
         --network "$NETWORK" \
         -- "$fn" "$@" 2>/dev/null
 }
@@ -97,7 +96,7 @@ ORACLE_URI="68747470733a2f2f6f7261636c652e626463782e696f"  # https://oracle.bdcx
 invoke_fn "$MRV_ORACLE_ID" register_oracle \
     --pubkey "$ORACLE_PUBKEY" \
     --uri "$ORACLE_URI" \
-    --oracle_type '{"SatelliteImagery": null}' \
+    --oracle_type 2 \
     && echo "    Oracle registered." \
     || echo "    Oracle already registered (skipping)."
 
@@ -171,7 +170,7 @@ echo "==> Registering governance stakeholders..."
 
 invoke_fn "$APPROVAL_GOV_ID" register_stakeholder \
     --addr "$ADMIN_ADDR" \
-    --role '{"LeadEcologist": null}' \
+    --role 0 \
     --weight 4 \
     --has_veto true \
     && echo "    Lead ecologist registered." \
@@ -222,6 +221,6 @@ echo "      cd frontend && cp .env.testnet .env.local && npm run dev"
 echo ""
 echo "    Or place marketplace orders manually:"
 echo "      stellar contract invoke --id \$MARKETPLACE_ID --source-account admin"
-echo "        --network testnet -- place_order --trader \$ADMIN --side '{\"Buy\":null}'"
+echo "        --network testnet -- place_order --trader \$ADMIN --side 0"
 echo "        --price 50000000 --qty 5 --restrictions 0"
 echo "        --biome_filter null --vintage_filter null"

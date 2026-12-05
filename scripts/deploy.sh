@@ -113,12 +113,17 @@ echo "    Build complete."
 
 WASM_DIR="$REPO_ROOT/target/wasm32-unknown-unknown/release"
 
+echo "    Optimizing WASM binaries..."
+for crate_wasm in bdc_token mrv_oracle approval_gov retirement marketplace; do
+    stellar contract optimize --wasm "$WASM_DIR/${crate_wasm}.wasm" >/dev/null 2>&1
+done
+
 # ── 5. Deploy helper (captures the raw contract ID) ──────────────────────────
 # stellar contract deploy prints the contract ID on stdout and progress on stderr
 deploy_contract() {
     local name="$1"
     local wasm="$2"
-    echo "    Deploying $name..."
+    echo "    Deploying $name..." >&2
     local id
     id=$(stellar contract deploy \
         --wasm "$wasm" \
@@ -127,7 +132,11 @@ deploy_contract() {
         2>/dev/null)
     # Strip any trailing whitespace / newlines
     id=$(echo "$id" | tr -d '[:space:]')
-    echo "      → $id"
+    if [[ -z "$id" ]]; then
+        echo "ERROR: Failed to deploy $name ($wasm)" >&2
+        exit 1
+    fi
+    echo "      → $id" >&2
     printf '%s' "$id"
 }
 
@@ -148,11 +157,11 @@ invoke_fn() {
 echo ""
 echo "==> Deploying contracts..."
 
-BDC_TOKEN_ID=$(deploy_contract  "bdc-token"    "$WASM_DIR/bdc_token.wasm")
-MRV_ORACLE_ID=$(deploy_contract "mrv-oracle"   "$WASM_DIR/mrv_oracle.wasm")
-APPROVAL_GOV_ID=$(deploy_contract "approval-gov" "$WASM_DIR/approval_gov.wasm")
-RETIREMENT_ID=$(deploy_contract "retirement"   "$WASM_DIR/retirement.wasm")
-MARKETPLACE_ID=$(deploy_contract "marketplace" "$WASM_DIR/marketplace.wasm")
+BDC_TOKEN_ID=$(deploy_contract  "bdc-token"    "$WASM_DIR/bdc_token.optimized.wasm")
+MRV_ORACLE_ID=$(deploy_contract "mrv-oracle"   "$WASM_DIR/mrv_oracle.optimized.wasm")
+APPROVAL_GOV_ID=$(deploy_contract "approval-gov" "$WASM_DIR/approval_gov.optimized.wasm")
+RETIREMENT_ID=$(deploy_contract "retirement"   "$WASM_DIR/retirement.optimized.wasm")
+MARKETPLACE_ID=$(deploy_contract "marketplace" "$WASM_DIR/marketplace.optimized.wasm")
 
 echo ""
 echo "    ┌─────────────────────┬──────────────────────────────────────────────────────────┐"
@@ -251,6 +260,8 @@ VITE_CONTRACT_MARKETPLACE=$MARKETPLACE_ID
 VITE_PAYMENT_TOKEN=$PAYMENT_TOKEN_ID
 ENV
 echo "    Written: frontend/.env.testnet"
+cp "$FRONTEND_ENV" "$REPO_ROOT/frontend/.env.local"
+echo "    Written: frontend/.env.local"
 
 # Also write a workspace-root .env
 cat > "$REPO_ROOT/.env" <<ENV
