@@ -1,26 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useSoroban } from "../hooks/useSoroban";
-import { usePolygons } from "../hooks/usePolygons";
+import { usePolygons, type HabitatPolygon } from "../hooks/usePolygons";
 import PolygonMap from "../components/PolygonMap";
 import {
   fetchBalanceOf,
   fetchTokensByOwner,
+  fetchReceiptsByRetirer,
+  fetchReceipt,
   retireCredits,
-  getRpc,
+  bytesToHex,
   CONTRACT_IDS,
   contractLink,
+  type RetirementReceipt,
 } from "../lib/contracts";
-import type { HabitatPolygon } from "../hooks/usePolygons";
 
 const READ_SOURCE = "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN";
-
-interface RetirementRecord {
-  hash: string;
-  url: string;
-  polygon: string;
-  credits: number;
-  date: string;
-}
 
 export default function PortfolioPage() {
   const { connected, publicKey, signTx } = useSoroban();
@@ -31,55 +25,75 @@ export default function PortfolioPage() {
   const [balanceLoading, setBalanceLoading] = useState(false);
 
   // Retire form
-  const [selectedPolygon, setSelectedPolygon] = useState<HabitatPolygon | null>(null);
+  const [selectedPolygon, setSelectedPolygon] = useState<HabitatPolygon | null>(
+    null
+  );
   const [retireQty, setRetireQty] = useState("");
   const [retirePurpose, setRetirePurpose] = useState("");
   const [retiring, setRetiring] = useState(false);
   const [retireError, setRetireError] = useState<string | null>(null);
-  const [retirements, setRetirements] = useState<RetirementRecord[]>([]);
+  const [retireSuccess, setRetireSuccess] = useState<{
+    receiptId: string;
+    txUrl: string;
+  } | null>(null);
+
+  // On-chain retirement history
+  const [receipts, setReceipts] = useState<RetirementReceipt[]>([]);
+  const [receiptsLoading, setReceiptsLoading] = useState(false);
 
   // Claim verification
   const [claimId, setClaimId] = useState("");
-  const [verifyResult, setVerifyResult] = useState<"verified" | "not-found" | null>(null);
+  const [verifiedReceipt, setVerifiedReceipt] =
+    useState<RetirementReceipt | null>(null);
+  const [verifyStatus, setVerifyStatus] = useState<
+    "verified" | "not-found" | null
+  >(null);
   const [verifying, setVerifying] = useState(false);
 
   const source = publicKey ?? READ_SOURCE;
 
-  useEffect(() => {
+  const loadPortfolio = useCallback(async () => {
     if (!publicKey) {
       setBalance(null);
       setTokenIds([]);
+      setReceipts([]);
       return;
     }
-    let cancelled = false;
     setBalanceLoading(true);
+    setReceiptsLoading(true);
+    try {
+      const [bal, ids, receiptIds] = await Promise.all([
+        fetchBalanceOf(publicKey, source),
+        fetchTokensByOwner(publicKey, source, 0, 100),
+        fetchReceiptsByRetirer(publicKey, source),
+      ]);
+      setBalance(bal);
+      setTokenIds(ids);
 
-    async function load() {
-      try {
-        const [bal, ids] = await Promise.all([
-          fetchBalanceOf(publicKey!, source),
-          fetchTokensByOwner(publicKey!, source, 0, 100),
-        ]);
-        if (!cancelled) {
-          setBalance(bal);
-          setTokenIds(ids);
-        }
-      } catch {
-        if (!cancelled) setBalance(null);
-      } finally {
-        if (!cancelled) setBalanceLoading(false);
-      }
+      const loaded = await Promise.all(
+        receiptIds.map((rid) => fetchReceipt(rid, source))
+      );
+      setReceipts(
+        loaded.filter((r): r is RetirementReceipt => r !== null).reverse()
+      );
+    } catch {
+      setBalance(null);
+    } finally {
+      setBalanceLoading(false);
+      setReceiptsLoading(false);
     }
-
-    load();
-    return () => { cancelled = true; };
   }, [publicKey, source]);
+
+  useEffect(() => {
+    loadPortfolio();
+  }, [loadPortfolio]);
 
   async function handleRetire(e: React.FormEvent) {
     e.preventDefault();
     if (!publicKey || !selectedPolygon) return;
     setRetiring(true);
     setRetireError(null);
+    setRetireSuccess(null);
 
     try {
       const qty = parseInt(retireQty, 10);
@@ -97,26 +111,20 @@ export default function PortfolioPage() {
         signTx
       );
 
-      setRetirements((prev) => [
-        {
-          hash: result.hash,
-          url: result.explorerUrl,
-          polygon: selectedPolygon.name,
-          credits: qty,
-          date: new Date().toISOString().slice(0, 10),
-        },
-        ...prev,
-      ]);
+      let receiptId = "";
+      if (result.returnValue) {
+        receiptId = bytesToHex(
+          Uint8Array.from(result.returnValue as ArrayLike<number>)
+        );
+      }
 
+      setRetireSuccess({ receiptId, txUrl: result.explorerUrl });
+      if (receiptId) {
+        setClaimId(receiptId);
+      }
       setRetireQty("");
       setRetirePurpose("");
-      // Refresh balance
-      const [newBal, newIds] = await Promise.all([
-        fetchBalanceOf(publicKey, source),
-        fetchTokensByOwner(publicKey, source, 0, 100),
-      ]);
-      setBalance(newBal);
-      setTokenIds(newIds);
+      await loadPortfolio();
     } catch (err: unknown) {
       setRetireError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -124,43 +132,40 @@ export default function PortfolioPage() {
     }
   }
 
-  async function handleVerifyClaim() {
+  async function verifyReceiptById(idToCheck: string) {
+    const cleanId = idToCheck.trim().replace(/^0x/i, "");
+    if (!cleanId) {
+      setVerifyStatus("not-found");
+      setVerifiedReceipt(null);
+      return;
+    }
     setVerifying(true);
-    setVerifyResult(null);
+    setVerifyStatus(null);
+    setVerifiedReceipt(null);
     try {
-      const rpc = getRpc();
-      // Attempt to fetch the retirement receipt via the contract read.
-      // We simulate a call to retirement::get_receipt with the provided hash.
-      // If the contract returns data, the claim is verified; if it panics, not found.
-      const cleanId = claimId.trim();
-      if (!cleanId) { setVerifyResult("not-found"); return; }
-
-      const { Contract, TransactionBuilder, BASE_FEE, xdr } =
-        await import("@stellar/stellar-sdk");
-      const account = await rpc.getAccount(READ_SOURCE);
-      const contract = new Contract(CONTRACT_IDS.retirement);
-      const bytes = Buffer.from(cleanId.replace(/^0x/, ""), "hex");
-      const tx = new TransactionBuilder(account, {
-        fee: BASE_FEE,
-        networkPassphrase: "Test SDF Network ; September 2015",
-      })
-        .addOperation(contract.call("get_receipt", xdr.ScVal.scvBytes(bytes)))
-        .setTimeout(300)
-        .build();
-
-      const { rpc: SorobanRpc } = await import("@stellar/stellar-sdk");
-      const sim = await rpc.simulateTransaction(tx);
-      setVerifyResult(
-        SorobanRpc.Api.isSimulationSuccess(sim) && sim.result
-          ? "verified"
-          : "not-found"
-      );
+      const receipt = await fetchReceipt(cleanId, source);
+      if (receipt) {
+        setVerifiedReceipt(receipt);
+        setVerifyStatus("verified");
+      } else {
+        setVerifyStatus("not-found");
+      }
     } catch {
-      setVerifyResult("not-found");
+      setVerifyStatus("not-found");
     } finally {
       setVerifying(false);
     }
   }
+
+  function polygonNameForId(hex: string): string {
+    const found = polygons.find((p) => p.id === hex);
+    return found ? found.name : `${hex.slice(0, 8)}…`;
+  }
+
+  const totalRetiredByUser = receipts.reduce(
+    (s, r) => s + r.total_credits,
+    0
+  );
 
   return (
     <div>
@@ -219,10 +224,14 @@ export default function PortfolioPage() {
           }}
         >
           <div style={{ fontSize: 13, color: "#888", marginBottom: 4 }}>
-            Retired (this session)
+            Retired (On-Chain)
           </div>
           <div style={{ fontSize: 26, fontWeight: 700, color: "#1a3a2a" }}>
-            {retirements.reduce((s, r) => s + r.credits, 0).toLocaleString()}
+            {!connected
+              ? "—"
+              : receiptsLoading
+              ? "…"
+              : totalRetiredByUser.toLocaleString()}
           </div>
         </div>
       </div>
@@ -266,7 +275,12 @@ export default function PortfolioPage() {
           <form onSubmit={handleRetire}>
             <div style={{ marginBottom: 12 }}>
               <label
-                style={{ display: "block", fontSize: 13, color: "#888", marginBottom: 4 }}
+                style={{
+                  display: "block",
+                  fontSize: 13,
+                  color: "#888",
+                  marginBottom: 4,
+                }}
               >
                 Polygon (click map to select)
               </label>
@@ -285,7 +299,12 @@ export default function PortfolioPage() {
             </div>
 
             <div
-              style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}
+              style={{
+                display: "flex",
+                gap: 12,
+                flexWrap: "wrap",
+                alignItems: "flex-end",
+              }}
             >
               <div>
                 <label
@@ -350,7 +369,8 @@ export default function PortfolioPage() {
                   padding: "9px 24px",
                   fontSize: 14,
                   fontWeight: 600,
-                  cursor: retiring || !selectedPolygon ? "not-allowed" : "pointer",
+                  cursor:
+                    retiring || !selectedPolygon ? "not-allowed" : "pointer",
                   opacity: !selectedPolygon ? 0.5 : 1,
                 }}
               >
@@ -360,6 +380,35 @@ export default function PortfolioPage() {
           </form>
         )}
 
+        {retireSuccess && (
+          <div
+            style={{
+              marginTop: 12,
+              padding: "10px 14px",
+              background: "#e6f4ea",
+              borderRadius: 6,
+              color: "#1e7e34",
+              fontSize: 14,
+            }}
+          >
+            ✓ Credits retired!{" "}
+            {retireSuccess.receiptId && (
+              <>
+                Receipt ID:{" "}
+                <code style={{ fontSize: 12 }}>
+                  {retireSuccess.receiptId}
+                </code>{" "}
+              </>
+            )}
+            <a
+              href={retireSuccess.txUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              View tx ↗
+            </a>
+          </div>
+        )}
         {retireError && (
           <div
             style={{
@@ -376,7 +425,7 @@ export default function PortfolioPage() {
         )}
       </div>
 
-      {/* Retirement history */}
+      {/* On-chain retirement history */}
       <div
         style={{
           background: "#fff",
@@ -387,47 +436,77 @@ export default function PortfolioPage() {
         }}
       >
         <h3 style={{ margin: "0 0 12px", fontSize: 16, color: "#1a3a2a" }}>
-          Retirement History (this session)
+          On-Chain Retirement Receipts
         </h3>
-        {retirements.length === 0 ? (
+        {!connected ? (
+          <p style={{ color: "#aaa", fontSize: 14 }}>
+            Connect a wallet to load your retirement receipts.
+          </p>
+        ) : receiptsLoading ? (
+          <p style={{ color: "#aaa", fontSize: 14 }}>Loading receipts…</p>
+        ) : receipts.length === 0 ? (
           <p style={{ color: "#aaa", fontSize: 14 }}>No retirements yet.</p>
         ) : (
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ textAlign: "left", color: "#888", fontSize: 13 }}>
-                <th style={{ padding: "6px 8px" }}>Tx Hash</th>
+                <th style={{ padding: "6px 8px" }}>Receipt ID</th>
                 <th style={{ padding: "6px 8px" }}>Polygon</th>
                 <th style={{ padding: "6px 8px" }}>Credits</th>
+                <th style={{ padding: "6px 8px" }}>Purpose</th>
                 <th style={{ padding: "6px 8px" }}>Date</th>
+                <th style={{ padding: "6px 8px" }} />
               </tr>
             </thead>
             <tbody>
-              {retirements.map((r) => (
-                <tr key={r.hash} style={{ borderTop: "1px solid #f0f0f0" }}>
+              {receipts.map((r) => (
+                <tr
+                  key={r.receipt_id}
+                  style={{ borderTop: "1px solid #f0f0f0" }}
+                >
                   <td
                     style={{
                       padding: "10px 8px",
-                      fontSize: 13,
+                      fontSize: 12,
                       fontFamily: "monospace",
                     }}
+                    title={r.receipt_id}
                   >
-                    <a
-                      href={r.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{ color: "#1a3a2a" }}
+                    {r.receipt_id.slice(0, 10)}…{r.receipt_id.slice(-8)}
+                  </td>
+                  <td style={{ padding: "10px 8px", fontSize: 14 }}>
+                    {polygonNameForId(r.polygon_id)}
+                  </td>
+                  <td style={{ padding: "10px 8px", fontSize: 14 }}>
+                    {r.total_credits}
+                  </td>
+                  <td style={{ padding: "10px 8px", fontSize: 13, color: "#555" }}>
+                    {r.purpose || "—"}
+                  </td>
+                  <td
+                    style={{ padding: "10px 8px", fontSize: 13, color: "#888" }}
+                  >
+                    {new Date(r.timestamp * 1000).toISOString().slice(0, 10)}
+                  </td>
+                  <td style={{ padding: "10px 8px", textAlign: "right" }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClaimId(r.receipt_id);
+                        verifyReceiptById(r.receipt_id);
+                      }}
+                      style={{
+                        background: "#f0f7f3",
+                        border: "1px solid #c8e6c9",
+                        borderRadius: 5,
+                        padding: "4px 10px",
+                        fontSize: 12,
+                        color: "#1a3a2a",
+                        cursor: "pointer",
+                      }}
                     >
-                      {r.hash.slice(0, 8)}…{r.hash.slice(-6)} ↗
-                    </a>
-                  </td>
-                  <td style={{ padding: "10px 8px", fontSize: 14 }}>
-                    {r.polygon}
-                  </td>
-                  <td style={{ padding: "10px 8px", fontSize: 14 }}>
-                    {r.credits}
-                  </td>
-                  <td style={{ padding: "10px 8px", fontSize: 14, color: "#888" }}>
-                    {r.date}
+                      Verify
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -468,7 +547,8 @@ export default function PortfolioPage() {
             value={claimId}
             onChange={(e) => {
               setClaimId(e.target.value);
-              setVerifyResult(null);
+              setVerifyStatus(null);
+              setVerifiedReceipt(null);
             }}
             style={{
               flex: 1,
@@ -480,7 +560,7 @@ export default function PortfolioPage() {
             }}
           />
           <button
-            onClick={handleVerifyClaim}
+            onClick={() => verifyReceiptById(claimId)}
             disabled={verifying || !claimId.trim()}
             style={{
               padding: "8px 20px",
@@ -497,20 +577,42 @@ export default function PortfolioPage() {
           </button>
         </div>
 
-        {verifyResult && (
+        {verifyStatus === "verified" && verifiedReceipt && (
+          <div
+            style={{
+              marginTop: 12,
+              padding: "12px 14px",
+              borderRadius: 6,
+              background: "#e6f4ea",
+              color: "#1e7e34",
+              fontSize: 13,
+              lineHeight: 1.6,
+            }}
+          >
+            <strong>✓ Claim verified on-chain</strong>
+            <div>Retirer: <code>{verifiedReceipt.retirer}</code></div>
+            <div>
+              Polygon: {polygonNameForId(verifiedReceipt.polygon_id)} · Credits:{" "}
+              <strong>{verifiedReceipt.total_credits}</strong>
+            </div>
+            <div>Purpose: {verifiedReceipt.purpose || "—"}</div>
+            <div>
+              Merkle Root: <code>{verifiedReceipt.merkle_root}</code>
+            </div>
+          </div>
+        )}
+        {verifyStatus === "not-found" && (
           <div
             style={{
               marginTop: 12,
               padding: "10px 14px",
               borderRadius: 6,
-              background: verifyResult === "verified" ? "#e6f4ea" : "#fce8e6",
-              color: verifyResult === "verified" ? "#1e7e34" : "#c5221f",
+              background: "#fce8e6",
+              color: "#c5221f",
               fontSize: 14,
             }}
           >
-            {verifyResult === "verified"
-              ? "✓ Claim verified on-chain."
-              : "✗ Receipt not found on-chain. Check the ID."}
+            ✗ Receipt not found on-chain. Check the ID.
           </div>
         )}
       </div>

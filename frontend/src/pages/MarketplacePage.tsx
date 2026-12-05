@@ -4,6 +4,8 @@ import {
   fetchBuyOrders,
   fetchSellOrders,
   placeOrder,
+  cancelOrder,
+  autoMatch,
   type OnChainOrder,
 } from "../lib/contracts";
 
@@ -20,11 +22,20 @@ const BIOME_LABELS: Record<number, string> = {
 };
 
 function formatPrice(price: bigint): string {
-  // Price is stored as stroops (1/10_000_000 XLM) × qty, so display in XLM
   return (Number(price) / 1e7).toFixed(4);
 }
 
-function OrderRow({ order }: { order: OnChainOrder }) {
+function OrderRow({
+  order,
+  isOwner,
+  acting,
+  onCancel,
+}: {
+  order: OnChainOrder;
+  isOwner: boolean;
+  acting: boolean;
+  onCancel: (orderId: number) => void;
+}) {
   return (
     <tr style={{ borderTop: "1px solid #f0f0f0" }}>
       <td style={{ padding: "10px 8px", fontSize: 14 }}>#{order.order_id}</td>
@@ -59,6 +70,26 @@ function OrderRow({ order }: { order: OnChainOrder }) {
       >
         {order.trader.slice(0, 6)}…{order.trader.slice(-4)}
       </td>
+      <td style={{ padding: "10px 8px", textAlign: "right" }}>
+        {isOwner && (
+          <button
+            type="button"
+            onClick={() => onCancel(order.order_id)}
+            disabled={acting}
+            style={{
+              background: "#fff",
+              border: "1px solid #ccc",
+              borderRadius: 5,
+              padding: "4px 10px",
+              fontSize: 12,
+              color: "#c0392b",
+              cursor: acting ? "not-allowed" : "pointer",
+            }}
+          >
+            Cancel
+          </button>
+        )}
+      </td>
     </tr>
   );
 }
@@ -73,8 +104,14 @@ export default function MarketplacePage() {
   const [orderSide, setOrderSide] = useState<"Buy" | "Sell">("Buy");
   const [orderPrice, setOrderPrice] = useState("");
   const [orderQty, setOrderQty] = useState("");
+  const [orderRestriction, setOrderRestriction] = useState<0 | 1 | 2>(0);
+  const [biomeFilter, setBiomeFilter] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
-  const [txResult, setTxResult] = useState<{ hash: string; url: string } | null>(null);
+  const [txResult, setTxResult] = useState<{
+    message: string;
+    hash: string;
+    url: string;
+  } | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const source = publicKey ?? READ_SOURCE;
@@ -108,6 +145,8 @@ export default function MarketplacePage() {
     (best, o) => (!best || o.price < best.price ? o : best),
     null
   );
+  const canAutoMatch =
+    connected && !!bestBid && !!bestAsk && bestBid.price >= bestAsk.price;
 
   async function handlePlaceOrder(e: React.FormEvent) {
     e.preventDefault();
@@ -118,15 +157,69 @@ export default function MarketplacePage() {
     try {
       const priceXlm = parseFloat(orderPrice);
       const qty = parseInt(orderQty, 10);
-      if (isNaN(priceXlm) || isNaN(qty) || qty < 1) {
+      if (isNaN(priceXlm) || priceXlm <= 0 || isNaN(qty) || qty < 1) {
         throw new Error("Invalid price or quantity");
       }
-      // Convert price to stroops (i128 as bigint)
       const priceSt = BigInt(Math.round(priceXlm * 1e7));
-      const result = await placeOrder(publicKey, orderSide, priceSt, qty, signTx);
-      setTxResult({ hash: result.hash, url: result.explorerUrl });
+      const biomeVal = biomeFilter === "" ? null : parseInt(biomeFilter, 10);
+      const result = await placeOrder(
+        publicKey,
+        orderSide,
+        priceSt,
+        qty,
+        signTx,
+        orderRestriction,
+        biomeVal,
+        null
+      );
+      setTxResult({
+        message: "Order placed!",
+        hash: result.hash,
+        url: result.explorerUrl,
+      });
       setOrderPrice("");
       setOrderQty("");
+      await loadOrders();
+    } catch (err: unknown) {
+      setSubmitError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCancelOrder(orderId: number) {
+    if (!connected || !publicKey) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    setTxResult(null);
+    try {
+      const result = await cancelOrder(publicKey, orderId, signTx);
+      setTxResult({
+        message: `Order #${orderId} cancelled and escrow refunded.`,
+        hash: result.hash,
+        url: result.explorerUrl,
+      });
+      await loadOrders();
+    } catch (err: unknown) {
+      setSubmitError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleAutoMatch() {
+    if (!connected || !publicKey) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    setTxResult(null);
+    try {
+      const result = await autoMatch(publicKey, signTx);
+      const matched = Number(result.returnValue ?? 0);
+      setTxResult({
+        message: `Auto-match settled ${matched} trade(s).`,
+        hash: result.hash,
+        url: result.explorerUrl,
+      });
       await loadOrders();
     } catch (err: unknown) {
       setSubmitError(err instanceof Error ? err.message : String(err));
@@ -148,6 +241,7 @@ export default function MarketplacePage() {
           gap: 16,
           marginBottom: 24,
           flexWrap: "wrap",
+          alignItems: "center",
         }}
       >
         <div
@@ -186,12 +280,28 @@ export default function MarketplacePage() {
               : "—"}
           </div>
         </div>
-        <div style={{ flex: "1 1 180px" }} />
+        <div style={{ flex: "1 1 120px" }} />
+        <button
+          onClick={handleAutoMatch}
+          disabled={!canAutoMatch || submitting}
+          style={{
+            background: canAutoMatch ? "#1a3a2a" : "#e0e0e0",
+            color: canAutoMatch ? "#fff" : "#888",
+            border: "none",
+            borderRadius: 6,
+            padding: "8px 16px",
+            cursor: !canAutoMatch || submitting ? "not-allowed" : "pointer",
+            fontSize: 13,
+            fontWeight: 600,
+          }}
+          title="Settle crossing buy and sell orders from escrow"
+        >
+          ⚡ Auto-Match Crossing Orders
+        </button>
         <button
           onClick={loadOrders}
           disabled={loading}
           style={{
-            alignSelf: "center",
             background: "#f5f5f5",
             border: "1px solid #ddd",
             borderRadius: 6,
@@ -224,11 +334,21 @@ export default function MarketplacePage() {
         ) : (
           <form
             onSubmit={handlePlaceOrder}
-            style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}
+            style={{
+              display: "flex",
+              gap: 12,
+              flexWrap: "wrap",
+              alignItems: "flex-end",
+            }}
           >
             <div>
               <label
-                style={{ display: "block", fontSize: 12, color: "#888", marginBottom: 4 }}
+                style={{
+                  display: "block",
+                  fontSize: 12,
+                  color: "#888",
+                  marginBottom: 4,
+                }}
               >
                 Side
               </label>
@@ -248,14 +368,19 @@ export default function MarketplacePage() {
             </div>
             <div>
               <label
-                style={{ display: "block", fontSize: 12, color: "#888", marginBottom: 4 }}
+                style={{
+                  display: "block",
+                  fontSize: 12,
+                  color: "#888",
+                  marginBottom: 4,
+                }}
               >
                 Price (XLM per credit)
               </label>
               <input
                 type="number"
                 step="0.0001"
-                min="0"
+                min="0.0001"
                 placeholder="e.g. 5.0"
                 value={orderPrice}
                 onChange={(e) => setOrderPrice(e.target.value)}
@@ -271,7 +396,12 @@ export default function MarketplacePage() {
             </div>
             <div>
               <label
-                style={{ display: "block", fontSize: 12, color: "#888", marginBottom: 4 }}
+                style={{
+                  display: "block",
+                  fontSize: 12,
+                  color: "#888",
+                  marginBottom: 4,
+                }}
               >
                 Quantity (credits)
               </label>
@@ -288,9 +418,66 @@ export default function MarketplacePage() {
                   borderRadius: 6,
                   border: "1px solid #ccc",
                   fontSize: 14,
-                  width: 120,
+                  width: 110,
                 }}
               />
+            </div>
+            <div>
+              <label
+                style={{
+                  display: "block",
+                  fontSize: 12,
+                  color: "#888",
+                  marginBottom: 4,
+                }}
+              >
+                Time-in-Force
+              </label>
+              <select
+                value={orderRestriction}
+                onChange={(e) =>
+                  setOrderRestriction(Number(e.target.value) as 0 | 1 | 2)
+                }
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: 6,
+                  border: "1px solid #ccc",
+                  fontSize: 14,
+                }}
+              >
+                <option value={0}>Good-Till-Cancelled</option>
+                <option value={1}>Fill-or-Kill</option>
+                <option value={2}>Immediate-or-Cancel</option>
+              </select>
+            </div>
+            <div>
+              <label
+                style={{
+                  display: "block",
+                  fontSize: 12,
+                  color: "#888",
+                  marginBottom: 4,
+                }}
+              >
+                Biome Filter
+              </label>
+              <select
+                value={biomeFilter}
+                onChange={(e) => setBiomeFilter(e.target.value)}
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: 6,
+                  border: "1px solid #ccc",
+                  fontSize: 14,
+                }}
+              >
+                <option value="">Any Biome</option>
+                {Object.entries(BIOME_LABELS).map(([code, label]) => (
+                  <option key={code} value={code}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </div>
             <button
               type="submit"
@@ -322,7 +509,7 @@ export default function MarketplacePage() {
               color: "#1e7e34",
             }}
           >
-            ✓ Order placed!{" "}
+            ✓ {txResult.message}{" "}
             <a href={txResult.url} target="_blank" rel="noopener noreferrer">
               View on Stellar Expert ↗
             </a>
@@ -386,11 +573,18 @@ export default function MarketplacePage() {
                   <th style={{ padding: "4px 8px" }}>Qty</th>
                   <th style={{ padding: "4px 8px" }}>Biome</th>
                   <th style={{ padding: "4px 8px" }}>Trader</th>
+                  <th style={{ padding: "4px 8px" }} />
                 </tr>
               </thead>
               <tbody>
                 {buyOrders.map((o) => (
-                  <OrderRow key={o.order_id} order={o} />
+                  <OrderRow
+                    key={o.order_id}
+                    order={o}
+                    isOwner={!!publicKey && o.trader === publicKey}
+                    acting={submitting}
+                    onCancel={handleCancelOrder}
+                  />
                 ))}
               </tbody>
             </table>
@@ -431,11 +625,18 @@ export default function MarketplacePage() {
                   <th style={{ padding: "4px 8px" }}>Qty</th>
                   <th style={{ padding: "4px 8px" }}>Biome</th>
                   <th style={{ padding: "4px 8px" }}>Trader</th>
+                  <th style={{ padding: "4px 8px" }} />
                 </tr>
               </thead>
               <tbody>
                 {sellOrders.map((o) => (
-                  <OrderRow key={o.order_id} order={o} />
+                  <OrderRow
+                    key={o.order_id}
+                    order={o}
+                    isOwner={!!publicKey && o.trader === publicKey}
+                    acting={submitting}
+                    onCancel={handleCancelOrder}
+                  />
                 ))}
               </tbody>
             </table>
