@@ -1,7 +1,7 @@
 #![no_std]
 use soroban_sdk::{
     contract, contractimpl, panic_with_error, symbol_short, xdr::ToXdr, Address, Bytes, BytesN,
-    Env, IntoVal, Vec,
+    Env, IntoVal, Symbol, Vec,
 };
 
 mod errors;
@@ -15,7 +15,7 @@ mod test;
 
 pub use crate::errors::RetirementError;
 use crate::storage::*;
-pub use crate::types::{ClaimData, Point, RetirementReceipt};
+pub use crate::types::{BdcMetadata, ClaimData, Point, RetirementReceipt};
 
 #[contract]
 pub struct RetirementContract;
@@ -29,6 +29,7 @@ impl RetirementContract {
         admin.require_auth();
         write_admin(&env, &admin);
         write_receipt_counter(&env, 0);
+        write_total_retired(&env, 0);
     }
 
     pub fn admin(env: Env) -> Address {
@@ -51,6 +52,23 @@ impl RetirementContract {
         read_bdc_token(&env)
     }
 
+    pub fn set_mrv_oracle(env: Env, addr: Address) {
+        read_admin(&env).require_auth();
+        write_mrv_oracle(&env, &addr);
+    }
+
+    pub fn mrv_oracle(env: Env) -> Address {
+        read_mrv_oracle(&env)
+    }
+
+    pub fn total_retired(env: Env) -> u64 {
+        read_total_retired(&env)
+    }
+
+    pub fn receipts_by_retirer(env: Env, retirer: Address) -> Vec<BytesN<32>> {
+        read_retirer_receipts(&env, &retirer)
+    }
+
     pub fn retire(
         env: Env,
         retirer: Address,
@@ -64,31 +82,53 @@ impl RetirementContract {
             panic_with_error!(&env, RetirementError::EmptyTokenList);
         }
 
+        let bdc_id = read_bdc_token(&env);
+
         for i in 0..token_ids.len() {
             let token_id = token_ids.get(i).unwrap();
             if read_retired(&env, token_id) {
                 panic_with_error!(&env, RetirementError::TokenAlreadyRetired);
             }
+            let owner: Address = env.invoke_contract(
+                &bdc_id,
+                &Symbol::new(&env, "owner_of"),
+                (token_id,).into_val(&env),
+            );
+            if owner != retirer {
+                panic_with_error!(&env, RetirementError::Unauthorized);
+            }
+            let metadata: BdcMetadata = env.invoke_contract(
+                &bdc_id,
+                &Symbol::new(&env, "token_metadata"),
+                (token_id,).into_val(&env),
+            );
+            if metadata.polygon_id != polygon_id {
+                panic_with_error!(&env, RetirementError::PolygonMismatch);
+            }
         }
 
-        let bdc_id = read_bdc_token(&env);
         let timestamp = env.ledger().timestamp();
         let block_height = env.ledger().sequence();
+        let total_credits = token_ids.len() as u64;
+
+        let merkle_root = merkle::compute_root(&env, &token_ids);
+        let receipt_id = compute_receipt_id(&env, &polygon_id, &retirer, timestamp, &token_ids);
 
         for i in 0..token_ids.len() {
             let token_id = token_ids.get(i).unwrap();
             let _: () = env.invoke_contract(
                 &bdc_id,
-                &symbol_short!("burn"),
-                (retirer.clone(), token_id).into_val(&env),
+                &Symbol::new(&env, "retire_token"),
+                (
+                    env.current_contract_address(),
+                    retirer.clone(),
+                    token_id,
+                    receipt_id.clone(),
+                )
+                    .into_val(&env),
             );
             write_retired(&env, token_id);
         }
-
-        let total_credits = token_ids.len() as u64;
-
-        let merkle_root = merkle::compute_root(&env, &token_ids);
-        let receipt_id = compute_receipt_id(&env, &polygon_id, &retirer, timestamp, &token_ids);
 
         let receipt = RetirementReceipt {
             receipt_id: receipt_id.clone(),
@@ -111,8 +151,28 @@ impl RetirementContract {
         existing.push_back(receipt_id.clone());
         write_claim_index(&env, &polygon_id, &retirer, &existing);
 
+        let mut retirer_receipts = read_retirer_receipts(&env, &retirer);
+        retirer_receipts.push_back(receipt_id.clone());
+        write_retirer_receipts(&env, &retirer, &retirer_receipts);
+
+        write_total_retired(&env, read_total_retired(&env) + total_credits);
+
         let counter = read_receipt_counter(&env) + 1;
         write_receipt_counter(&env, counter);
+
+        if has_mrv_oracle(&env) {
+            let mrv_id = read_mrv_oracle(&env);
+            env.invoke_contract::<()>(
+                &mrv_id,
+                &Symbol::new(&env, "record_retired"),
+                (
+                    env.current_contract_address(),
+                    polygon_id.clone(),
+                    total_credits,
+                )
+                    .into_val(&env),
+            );
+        }
 
         env.events().publish(
             (symbol_short!("retr"), symbol_short!("done")),

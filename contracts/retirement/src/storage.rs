@@ -34,6 +34,14 @@ pub fn receipt_counter_key() -> Symbol {
     symbol_short!("RcCN")
 }
 
+pub fn mrv_oracle_key() -> Symbol {
+    symbol_short!("MrvO")
+}
+
+pub fn total_retired_key() -> Symbol {
+    symbol_short!("TRet")
+}
+
 // Admin
 pub fn write_admin(env: &Env, admin: &Address) {
     env.storage().instance().set(&admin_key(), admin);
@@ -74,6 +82,36 @@ pub fn read_receipt_counter(env: &Env) -> u64 {
     env.storage()
         .instance()
         .get(&receipt_counter_key())
+        .unwrap_or(0)
+}
+
+// MRV Oracle Address
+pub fn write_mrv_oracle(env: &Env, addr: &Address) {
+    env.storage().instance().set(&mrv_oracle_key(), addr);
+    bump_instance(env);
+}
+
+pub fn read_mrv_oracle(env: &Env) -> Address {
+    env.storage()
+        .instance()
+        .get(&mrv_oracle_key())
+        .expect("retirement: MRV oracle not set")
+}
+
+pub fn has_mrv_oracle(env: &Env) -> bool {
+    env.storage().instance().has(&mrv_oracle_key())
+}
+
+// Total retired credits
+pub fn write_total_retired(env: &Env, total: u64) {
+    env.storage().instance().set(&total_retired_key(), &total);
+    bump_instance(env);
+}
+
+pub fn read_total_retired(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&total_retired_key())
         .unwrap_or(0)
 }
 
@@ -144,6 +182,28 @@ pub fn write_claim_index(
 
 pub fn read_claim_index(env: &Env, polygon_id: &BytesN<32>, retirer: &Address) -> Vec<BytesN<32>> {
     let key = claim_index_key(env, polygon_id, retirer);
+    env.storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+// Retirer receipts index: retirer -> Vec<receipt_id> (prefix 0x40 + retirer XDR)
+pub fn retirer_receipts_key(env: &Env, retirer: &Address) -> Bytes {
+    let mut key = Bytes::new(env);
+    key.append(&Bytes::from_slice(env, &[0x40]));
+    key.append(&retirer.to_xdr(env));
+    key
+}
+
+pub fn write_retirer_receipts(env: &Env, retirer: &Address, receipts: &Vec<BytesN<32>>) {
+    let key = retirer_receipts_key(env, retirer);
+    env.storage().persistent().set(&key, receipts);
+    bump_persistent(env, &key);
+}
+
+pub fn read_retirer_receipts(env: &Env, retirer: &Address) -> Vec<BytesN<32>> {
+    let key = retirer_receipts_key(env, retirer);
     env.storage()
         .persistent()
         .get(&key)

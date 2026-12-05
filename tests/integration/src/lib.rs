@@ -229,6 +229,8 @@ mod test {
         let ret_client = RetirementContractClient::new(&env, &ret_id);
         ret_client.initialize(&admin);
         ret_client.set_bdc_token(&bdc_id);
+        ret_client.set_mrv_oracle(&mrv_id);
+        mrv_client.set_retirement(&ret_id);
         bdc_client.authorize_burner(&ret_id);
 
         let buyer_tokens = bdc_client.tokens_by_owner(&buyer, &0, &10);
@@ -247,6 +249,15 @@ mod test {
         let receipt = ret_client.get_receipt(&receipt_id);
         assert_eq!(receipt.total_credits, 10);
         assert_eq!(bdc_client.balance_of(&buyer), 0);
+        assert_eq!(ret_client.total_retired(), 10);
+        assert_eq!(ret_client.receipts_by_retirer(&buyer).len(), 1);
+        assert_eq!(mrv_client.get_polygon(&polygon_id).total_credits_retired, 10);
+        assert_eq!(
+            bdc_client
+                .token_metadata(&buyer_tokens.get(0).unwrap())
+                .retirement_receipt,
+            Some(receipt_id)
+        );
     }
 
     #[test]

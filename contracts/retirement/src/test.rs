@@ -98,15 +98,35 @@ fn test_retire_tokens() {
 fn test_retire_with_polygon_binding() {
     let (env, _admin, retire_client, bdc_client, retirer) = setup();
     env.ledger().set_timestamp(5000);
-    let token_ids = mint_tokens(&env, &bdc_client, &retirer, 2);
     let polygon_id = BytesN::from_array(&env, &[5u8; 32]);
-    let claim = sample_claim_data(&env);
+    let params = MintParams {
+        polygon_id: polygon_id.clone(),
+        methodology_id: BytesN::from_array(&env, &[2u8; 8]),
+        survey_ipfs_cid: Bytes::from_slice(&env, b"QmTest"),
+        baseline_bsi: 28,
+        current_bsi: 64,
+        area_ha_contribution: 100,
+        biome: Biome::TropicalForest,
+        vintage_year: 2025,
+        vintage_quarter: 2,
+        approval_governance_id: Address::generate(&env),
+    };
+    let mut token_ids: Vec<u64> = Vec::new(&env);
+    token_ids.push_back(bdc_client.mint(&retirer, &params));
+    token_ids.push_back(bdc_client.mint(&retirer, &params));
 
+    let claim = sample_claim_data(&env);
     let receipt_id = retire_client.retire(&retirer, &token_ids, &polygon_id, &claim);
     let receipt = retire_client.get_receipt(&receipt_id);
 
     assert_eq!(receipt.polygon_id, polygon_id);
     assert_eq!(receipt.total_credits, 2);
+    assert_eq!(retire_client.total_retired(), 2);
+    assert_eq!(retire_client.receipts_by_retirer(&retirer).len(), 1);
+    assert_eq!(
+        bdc_client.token_metadata(&1).retirement_receipt,
+        Some(receipt_id)
+    );
 }
 
 #[test]
@@ -273,4 +293,23 @@ fn test_point_in_polygon_simple() {
 fn test_reinitialize_rejected() {
     let (_env, admin, retire_client, _bdc_client, _retirer) = setup();
     retire_client.initialize(&admin);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #5)")]
+fn test_retire_wrong_polygon_rejected() {
+    let (env, _admin, retire_client, bdc_client, retirer) = setup();
+    let token_ids = mint_tokens(&env, &bdc_client, &retirer, 1);
+    let wrong_polygon = BytesN::from_array(&env, &[9u8; 32]);
+    retire_client.retire(&retirer, &token_ids, &wrong_polygon, &sample_claim_data(&env));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #1)")]
+fn test_retire_non_owner_rejected() {
+    let (env, _admin, retire_client, bdc_client, retirer) = setup();
+    let token_ids = mint_tokens(&env, &bdc_client, &retirer, 1);
+    let attacker = Address::generate(&env);
+    let polygon_id = BytesN::from_array(&env, &[1u8; 32]);
+    retire_client.retire(&attacker, &token_ids, &polygon_id, &sample_claim_data(&env));
 }
