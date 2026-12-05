@@ -200,6 +200,11 @@ invoke_fn "$BDC_TOKEN_ID" authorize_minter --minter "$APPROVAL_GOV_ID"
 echo "    Initializing retirement..."
 invoke_fn "$RETIREMENT_ID" initialize --admin "$ADMIN_ADDR"
 invoke_fn "$RETIREMENT_ID" set_bdc_token --addr "$BDC_TOKEN_ID"
+invoke_fn "$RETIREMENT_ID" set_mrv_oracle --addr "$MRV_ORACLE_ID"
+invoke_fn "$MRV_ORACLE_ID" set_retirement --addr "$RETIREMENT_ID"
+
+echo "    Authorizing retirement as BDC burner..."
+invoke_fn "$BDC_TOKEN_ID" authorize_burner --burner "$RETIREMENT_ID"
 
 # marketplace — uses XLM-native SAC (or the USDC SAC on mainnet) as payment token
 # The fee vault is the admin's own account for now; update to a multisig treasury later.

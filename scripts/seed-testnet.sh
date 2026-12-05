@@ -79,8 +79,19 @@ to_hex2() {
 
 # ── 1. Register an oracle node ────────────────────────────────────────────────
 echo "==> Registering oracle node..."
-# Use a deterministic test pubkey (32 bytes)
-ORACLE_PUBKEY="0101010101010101010101010101010101010101010101010101010101010101"
+# Derive deterministic Ed25519 keypair from 32-byte seed 0x01..01
+ORACLE_SEED="0101010101010101010101010101010101010101010101010101010101010101"
+ORACLE_PUBKEY=$(python3 - "$ORACLE_SEED" <<'PY'
+import sys
+try:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+except ImportError:
+    sys.stderr.write("ERROR: python3 'cryptography' package is required for Ed25519 oracle signing (pip install cryptography)\n")
+    sys.exit(1)
+priv = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(sys.argv[1]))
+print(priv.public_key().public_bytes_raw().hex())
+PY
+)
 ORACLE_URI="68747470733a2f2f6f7261636c652e626463782e696f"  # https://oracle.bdcx.io in hex
 
 invoke_fn "$MRV_ORACLE_ID" register_oracle \
@@ -173,18 +184,27 @@ METHODOLOGY_ID="$(printf '%-16s' "$(printf '%s' "BDCX-M01" | od -A n -t x1 | tr 
 SURVEY_CID="$(printf '%s' "bafybeisurvey2026q1amazon" | od -A n -t x1 | tr -d ' \n')"
 SURVEY_TS=$(date +%s)
 
-# Signature: 64 bytes of placeholder (oracle node is registered but sig not verified cryptographically)
-FAKE_SIG="$(python3 -c "print('aa' * 64)")"
+# Compute real Ed25519 signature over sha256(polygon_id || ipfs_cid || survey_timestamp_be_u64)
+ORACLE_SIG=$(python3 - "$ORACLE_SEED" "$POLY_AMAZON" "$SURVEY_CID" "$SURVEY_TS" <<'PY'
+import hashlib, struct, sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+seed_hex, poly_hex, cid_hex, ts_str = sys.argv[1:5]
+priv = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed_hex))
+msg = bytes.fromhex(poly_hex) + bytes.fromhex(cid_hex) + struct.pack(">Q", int(ts_str))
+survey_hash = hashlib.sha256(msg).digest()
+print(priv.sign(survey_hash).hex())
+PY
+)
 
 invoke_fn "$MRV_ORACLE_ID" submit_survey --data "{
   \"polygon_id\": \"$POLY_AMAZON\",
   \"ipfs_cid\": \"$SURVEY_CID\",
   \"survey_timestamp\": $SURVEY_TS,
-  \"signatures\": [[\"$ORACLE_PUBKEY\", \"$FAKE_SIG\"]],
+  \"signatures\": [[\"$ORACLE_PUBKEY\", \"$ORACLE_SIG\"]],
   \"analyses_hashes\": [],
   \"baseline_bsi\": 42,
-  \"current_bsi\": 58,
-  \"area_contribution\": 100,
+  \"current_bsi\": 52,
+  \"area_contribution\": 10,
   \"biome\": 0,
   \"vintage_year\": 2026,
   \"vintage_qtr\": 1,
@@ -203,5 +223,5 @@ echo ""
 echo "    Or place marketplace orders manually:"
 echo "      stellar contract invoke --id \$MARKETPLACE_ID --source-account admin"
 echo "        --network testnet -- place_order --trader \$ADMIN --side '{\"Buy\":null}'"
-echo "        --price 50000000 --qty 5 --restrictions '{\"GoodTillCancelled\":null}'"
+echo "        --price 50000000 --qty 5 --restrictions 0"
 echo "        --biome_filter null --vintage_filter null"
