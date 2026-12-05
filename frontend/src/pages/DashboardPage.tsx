@@ -4,6 +4,7 @@ import { useSoroban } from "../hooks/useSoroban";
 import PolygonMap from "../components/PolygonMap";
 import {
   fetchTotalSupply,
+  fetchTotalRetired,
   fetchBuyOrders,
   fetchSellOrders,
   contractLink,
@@ -81,6 +82,7 @@ export default function DashboardPage() {
   const { polygons, loading: polygonsLoading } = usePolygons();
   const { publicKey } = useSoroban();
   const [totalSupply, setTotalSupply] = useState<number | null>(null);
+  const [totalRetired, setTotalRetired] = useState<number | null>(null);
   const [activeOrders, setActiveOrders] = useState<number | null>(null);
   const [statsLoading, setStatsLoading] = useState(true);
 
@@ -90,13 +92,15 @@ export default function DashboardPage() {
 
     async function load() {
       try {
-        const [supply, buys, sells] = await Promise.all([
+        const [supply, retired, buys, sells] = await Promise.all([
           fetchTotalSupply(source),
+          fetchTotalRetired(source),
           fetchBuyOrders(source),
           fetchSellOrders(source),
         ]);
         if (!cancelled) {
           setTotalSupply(supply);
+          setTotalRetired(retired);
           const openOrders = [...buys, ...sells].filter(
             (o) => o.status === "Open"
           ).length;
@@ -163,15 +167,8 @@ export default function DashboardPage() {
         />
         <StatCard
           label="BDCs Retired"
-          value={
-            totalSupply != null
-              ? polygons.reduce(
-                  (acc, p) => acc + (p.credits ?? 0),
-                  0
-                )
-              : "—"
-          }
-          loading={statsLoading || polygonsLoading}
+          value={totalRetired ?? "—"}
+          loading={statsLoading}
         />
       </div>
 
