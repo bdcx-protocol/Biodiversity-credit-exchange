@@ -14,6 +14,70 @@
 
 **1 Verified Biodiversity Unit = 1 Token · Mint → Approve → Trade → Retire · Built on Stellar Soroban**
 
+---
+
+## 🌐 Live Testnet Demo & Deployed Contracts
+
+> All 5 contracts are deployed and initialized on **Stellar Testnet** (December 2026).  
+> An SCF reviewer can connect a Freighter wallet and walk through the full **Mint → Approve → Trade → Retire** flow with no local setup required.
+
+### Deployed Contract IDs
+
+| Contract | ID | Explorer |
+|----------|-----|----------|
+| **bdc-token** | `CCWMONAVRQW4UNKKQ6ZINOPA6HXTAQ3VSVZV4II7PEDAC26DOLDNEO2H` | [View ↗](https://stellar.expert/explorer/testnet/contract/CCWMONAVRQW4UNKKQ6ZINOPA6HXTAQ3VSVZV4II7PEDAC26DOLDNEO2H) |
+| **mrv-oracle** | `CCOPYAGMU4EWIEHLVEEKSDMP56AV2XZ6VAR5DFRRSGMASETRPWKP4GMB` | [View ↗](https://stellar.expert/explorer/testnet/contract/CCOPYAGMU4EWIEHLVEEKSDMP56AV2XZ6VAR5DFRRSGMASETRPWKP4GMB) |
+| **approval-gov** | `CBDKD2TSAXCHQGLWFFWW2YDWGVAJPN424C5OCBSTYWN2YQOTHTC75GEA` | [View ↗](https://stellar.expert/explorer/testnet/contract/CBDKD2TSAXCHQGLWFFWW2YDWGVAJPN424C5OCBSTYWN2YQOTHTC75GEA) |
+| **retirement** | `CCQ3ZUN2NNF3MXT5PIPR7BUNQ4W4GAPPPX6F5MDURJSH3HAY5FPGJMVF` | [View ↗](https://stellar.expert/explorer/testnet/contract/CCQ3ZUN2NNF3MXT5PIPR7BUNQ4W4GAPPPX6F5MDURJSH3HAY5FPGJMVF) |
+| **marketplace** | `CCEBX3PAZNNHJKU7JN425BLPFOFALBUTPK5KLSDSJ3CB2BC676WP4WHN` | [View ↗](https://stellar.expert/explorer/testnet/contract/CCEBX3PAZNNHJKU7JN425BLPFOFALBUTPK5KLSDSJ3CB2BC676WP4WHN) |
+| **Payment token** (XLM-native SAC) | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` | [View ↗](https://stellar.expert/explorer/testnet/contract/CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC) |
+
+**Network:** Stellar Testnet · **RPC:** `https://soroban-testnet.stellar.org` · **Passphrase:** `Test SDF Network ; September 2015`
+
+### SCF Reviewer: Step-by-Step Demo
+
+**Prerequisites:** [Freighter wallet](https://www.freighter.app/) browser extension, switched to Testnet network.
+
+1. **Get testnet XLM** — visit [friendbot.stellar.org](https://friendbot.stellar.org/?addr=YOUR_ADDRESS) with your Freighter address (or click the "Get Testnet XLM ↗" link in the app header).
+
+2. **Run the dApp** — either use the hosted Vercel preview (see repo description) or run locally:
+   ```bash
+   git clone https://github.com/bdcx-protocol/Biodiversity-credit-exchange
+   cd Biodiversity-credit-exchange/frontend
+   cp .env.testnet .env.local
+   npm install && npm run dev
+   ```
+   Then open `http://localhost:5173`.
+
+3. **Connect Wallet** — click "Connect Wallet" in the header → select Freighter → authorize.
+
+4. **Seed data (optional, for a fresh deployment)** — from the repo root with the stellar CLI admin identity:
+   ```bash
+   ./scripts/seed-testnet.sh
+   ```
+   This registers 3 habitat polygons, one oracle node, one stakeholder, and submits a sample MRV survey → creates a governance proposal.
+
+5. **Governance → Approve → Mint** — go to the **Governance** tab, find the pending proposal, and click "Vote Approve". Once cumulative approve weight ≥ 6 (the `min_threshold`), BDC tokens are minted automatically to the beneficiary address. *(For a solo demo, lower the threshold first via `stellar contract invoke … -- set_min_threshold --min_weight 1`.)*
+
+6. **Trade** — go to **Marketplace**, place a Buy or Sell order. The order is stored on-chain in the marketplace contract.
+
+7. **Retire** — go to **Portfolio**, click a polygon on the map to select it, enter a quantity and purpose, then click "Retire Credits". The retirement contract burns the tokens and issues an on-chain receipt with a Merkle root. The receipt hash can be verified in the "On-Chain Claim Verification" panel.
+
+8. **Verify** — every write transaction shows a **Stellar Expert Testnet link** (`https://stellar.expert/explorer/testnet/tx/<hash>`) for immediate on-chain verification.
+
+### MRV Oracle Architecture & Real-World Data Providers
+
+The `mrv-oracle` contract ingests ecological survey data submitted with multi-party signatures (oracle nodes registered on-chain). In production, oracle nodes would be operated by:
+
+- **Satellite imagery providers** (e.g. Planet Labs, Copernicus) — automated BSI delta calculation from NDVI time-series.
+- **eDNA labs** (e.g. NatureMetrics) — species richness surveys from water/soil samples.
+- **Acoustic sensor networks** (e.g. Rainforest Connection) — biodiversity soundscape scoring.
+- **Field survey firms** — GPS-verified point-count bird surveys, vegetation plots.
+
+Each data type maps to an `OracleType` enum variant in the contract. The MRV methodology is parameterized by `methodology_id` (8-byte identifier referencing an IPFS-hosted methodology document), enabling multi-methodology markets on a single protocol.
+
+---
+
 Tokenize, trade, and retire biodiversity conservation outcomes as first-class Stellar (Soroban) smart contract assets. Each BDC token is cryptographically bound to a specific habitat polygon, verified through multi-stakeholder ecological MRV (Monitoring, Reporting, and Verification), and retired against on-chain geospatial claims — enabling verifiable, transparent, and liquid markets for ecological restoration at near-zero transaction cost.
 
 ---
