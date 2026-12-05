@@ -304,8 +304,8 @@ impl ApprovalGovContract {
 
     pub fn cancel_proposal(env: Env, caller: Address, proposal_id: u64) {
         caller.require_auth();
-        let authorized = caller == read_admin(&env)
-            || (has_mrv_oracle(&env) && caller == read_mrv_oracle(&env));
+        let authorized =
+            caller == read_admin(&env) || (has_mrv_oracle(&env) && caller == read_mrv_oracle(&env));
         if !authorized {
             panic_with_error!(&env, ApprovalError::Unauthorized);
         }
@@ -416,7 +416,12 @@ impl ApprovalGovContract {
         let _: Val = env.invoke_contract(
             &bdc_id,
             &Symbol::new(env, "mint_batch"),
-            (proposal.beneficiary.clone(), mint_params, proposal.credit_qty).into_val(env),
+            (
+                proposal.beneficiary.clone(),
+                mint_params,
+                proposal.credit_qty,
+            )
+                .into_val(env),
         );
 
         if has_mrv_oracle(env) {

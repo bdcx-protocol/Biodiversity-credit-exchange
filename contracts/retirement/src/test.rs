@@ -301,7 +301,12 @@ fn test_retire_wrong_polygon_rejected() {
     let (env, _admin, retire_client, bdc_client, retirer) = setup();
     let token_ids = mint_tokens(&env, &bdc_client, &retirer, 1);
     let wrong_polygon = BytesN::from_array(&env, &[9u8; 32]);
-    retire_client.retire(&retirer, &token_ids, &wrong_polygon, &sample_claim_data(&env));
+    retire_client.retire(
+        &retirer,
+        &token_ids,
+        &wrong_polygon,
+        &sample_claim_data(&env),
+    );
 }
 
 #[test]

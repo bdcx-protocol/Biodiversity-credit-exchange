@@ -24,10 +24,7 @@ mod test {
         pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
     }
 
-    fn setup_oracles(
-        env: &Env,
-        mrv_client: &MrvOracleContractClient,
-    ) -> (SigningKey, SigningKey) {
+    fn setup_oracles(env: &Env, mrv_client: &MrvOracleContractClient) -> (SigningKey, SigningKey) {
         let k1 = SigningKey::from_bytes(&[1u8; 32]);
         let k2 = SigningKey::from_bytes(&[2u8; 32]);
         let k3 = SigningKey::from_bytes(&[3u8; 32]);
@@ -256,7 +253,10 @@ mod test {
         assert_eq!(bdc_client.balance_of(&buyer), 0);
         assert_eq!(ret_client.total_retired(), 10);
         assert_eq!(ret_client.receipts_by_retirer(&buyer).len(), 1);
-        assert_eq!(mrv_client.get_polygon(&polygon_id).total_credits_retired, 10);
+        assert_eq!(
+            mrv_client.get_polygon(&polygon_id).total_credits_retired,
+            10
+        );
         assert_eq!(
             bdc_client
                 .token_metadata(&buyer_tokens.get(0).unwrap())

@@ -407,8 +407,8 @@ impl MrvOracleContract {
 
     pub fn record_retired(env: Env, caller: Address, polygon_id: BytesN<32>, qty: u64) {
         caller.require_auth();
-        let authorized = caller == read_admin(&env)
-            || (has_retirement(&env) && caller == read_retirement(&env));
+        let authorized =
+            caller == read_admin(&env) || (has_retirement(&env) && caller == read_retirement(&env));
         if !authorized {
             panic_with_error!(&env, MrvOracleError::Unauthorized);
         }
